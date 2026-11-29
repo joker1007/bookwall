@@ -45,14 +45,13 @@ export function useSwipePaging({
 }: SwipePagingOptions) {
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const handlers = useRef({ onSwipeLeft, onSwipeRight });
+  const gesture = useRef<Gesture | null>(null);
   useEffect(() => {
     handlers.current = { onSwipeLeft, onSwipeRight };
   }, [onSwipeLeft, onSwipeRight]);
 
   useEffect(() => {
     if (!root || paused) return;
-    let gesture: Gesture | null = null;
-
     const onStart = (e: TouchEvent) => {
       const target = e.target as Element | null;
       if (
@@ -60,11 +59,11 @@ export function useSwipePaging({
         target?.closest(`[${SWIPE_IGNORE_ATTR}]`) ||
         (target && excludeRef?.current?.contains(target))
       ) {
-        gesture = null;
+        gesture.current = null;
         return;
       }
       const t = e.touches[0];
-      gesture = {
+      gesture.current = {
         x: t.clientX,
         y: t.clientY,
         time: e.timeStamp,
@@ -73,12 +72,12 @@ export function useSwipePaging({
     };
 
     const onMove = (e: TouchEvent) => {
-      if (e.touches.length > 1) gesture = null;
+      if (e.touches.length > 1) gesture.current = null;
     };
 
     const onEnd = (e: TouchEvent) => {
-      const g = gesture;
-      gesture = null;
+      const g = gesture.current;
+      gesture.current = null;
       if (!g || e.touches.length > 0) return;
       // Pinch-zoomed in: a horizontal drag pans the zoomed view.
       if ((window.visualViewport?.scale ?? 1) > 1.01) return;
@@ -95,7 +94,7 @@ export function useSwipePaging({
     };
 
     const onCancel = () => {
-      gesture = null;
+      gesture.current = null;
     };
 
     root.addEventListener("touchstart", onStart, { passive: true });
