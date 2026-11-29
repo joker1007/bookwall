@@ -6,6 +6,13 @@
   "automergeStrategy": "merge-commit",
   "packageRules": [
     {
+      "description": "pnpm refuses packages published less than a day ago (its default minimumReleaseAge), so do not propose them earlier. Limited to npm because Google Maven may not report release timestamps, which would hold Android updates forever.",
+      "matchDatasources": [
+        "npm"
+      ],
+      "minimumReleaseAge": "1 day"
+    },
+    {
       "description": "Minor and patch updates are automerged for every manager (bundler, npm, gradle, gradle-wrapper). Majors still get a manual review.",
       "matchUpdateTypes": [
         "minor",
