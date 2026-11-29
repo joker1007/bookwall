@@ -106,7 +106,10 @@ export function ReaderScrubber({
     : undefined;
 
   return (
-    <div className="group pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-stretch">
+    <div
+      data-reader-swipe-ignore
+      className="group pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-stretch"
+    >
       <div className="pointer-events-auto h-12" aria-hidden />
 
       <div

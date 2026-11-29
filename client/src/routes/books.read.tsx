@@ -21,6 +21,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { useFullscreen } from "@/hooks/useFullscreen";
 import { useReaderKeyboard } from "@/hooks/useReaderKeyboard";
+import { useSwipePaging } from "@/hooks/useSwipePaging";
 import { cn } from "@/lib/utils";
 import {
   Sheet,
@@ -177,9 +178,10 @@ function ReaderPageInner() {
     else goBack();
   }, [isFullscreen, exitFullscreen, goBack]);
 
+  const overlayOpen = settingsOpen || hotkeysOpen || thumbnailsOpen;
   useReaderKeyboard({
     direction,
-    paused: settingsOpen || hotkeysOpen || thumbnailsOpen,
+    paused: overlayOpen,
     onNext: goNext,
     onPrev: goPrev,
     onNextSingle: goNextOne,
@@ -193,6 +195,12 @@ function ReaderPageInner() {
 
   const onLeftHalfClick = direction === "ltr" ? goPrev : goNext;
   const onRightHalfClick = direction === "ltr" ? goNext : goPrev;
+  // Swipe follows the tap zones: finger moving left reveals the right side.
+  const swipeRef = useSwipePaging({
+    onSwipeLeft: onRightHalfClick,
+    onSwipeRight: onLeftHalfClick,
+    paused: overlayOpen,
+  });
 
   const visiblePages = useMemo(() => {
     if (total === 0) return [];
@@ -383,6 +391,7 @@ function ReaderPageInner() {
       ) : null}
 
       <div
+        ref={swipeRef}
         role="presentation"
         className="relative flex flex-1 select-none items-center justify-center overflow-hidden"
       >

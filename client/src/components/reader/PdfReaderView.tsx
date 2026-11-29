@@ -34,6 +34,7 @@ import { TocList } from "@/components/reader/TocList";
 import { useNextSeriesBook } from "@/hooks/useBooks";
 import { useFullscreen } from "@/hooks/useFullscreen";
 import { useReaderKeyboard } from "@/hooks/useReaderKeyboard";
+import { useSwipePaging } from "@/hooks/useSwipePaging";
 import {
   useReadingProgress,
   useUpdateReadingProgress,
@@ -339,9 +340,10 @@ export function PdfReaderView({ book }: PdfReaderViewProps) {
     else goBack();
   }, [isFullscreen, exitFullscreen, goBack]);
 
+  const overlayOpen = settingsOpen || tocOpen || hotkeysOpen;
   useReaderKeyboard({
     direction,
-    paused: settingsOpen || tocOpen || hotkeysOpen,
+    paused: overlayOpen,
     onNext: goNext,
     onPrev: goPrev,
     onNextSingle: goNextOne,
@@ -354,6 +356,12 @@ export function PdfReaderView({ book }: PdfReaderViewProps) {
 
   const onLeftHalfClick = direction === "ltr" ? goPrev : goNext;
   const onRightHalfClick = direction === "ltr" ? goNext : goPrev;
+  // Swipe follows the tap zones: finger moving left reveals the right side.
+  const swipeRef = useSwipePaging({
+    onSwipeLeft: onRightHalfClick,
+    onSwipeRight: onLeftHalfClick,
+    paused: overlayOpen,
+  });
 
   const visiblePages = useMemo(() => {
     if (total === 0) return [];
@@ -508,6 +516,7 @@ export function PdfReaderView({ book }: PdfReaderViewProps) {
       ) : null}
 
       <div
+        ref={swipeRef}
         role="presentation"
         className="relative flex flex-1 items-center justify-center overflow-hidden"
       >
