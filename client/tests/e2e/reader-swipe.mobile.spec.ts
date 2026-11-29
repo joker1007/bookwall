@@ -8,7 +8,9 @@ const FIXTURES_PATH = fileURLToPath(
 
 test.skip(({ hasTouch }) => !hasTouch, "swipe paging needs a touch device");
 
-async function bookIdFor(page: Page, format: "cbz" | "pdf" | "epub") {
+// Pinned by file: the fixtures also hold a vertical (RTL) EPUB, and the list
+// order is not stable, so picking "the first epub" flips swipe direction.
+async function bookIdFor(page: Page, fileName: string) {
   const libRes = await page.request.post("/api/libraries", {
     data: { name: "Swipe Fixtures", path: FIXTURES_PATH },
   });
@@ -18,10 +20,10 @@ async function bookIdFor(page: Page, format: "cbz" | "pdf" | "epub") {
   expect(scanRes.status()).toBe(202);
   const listRes = await page.request.get(`/api/books?library_id=${lib.id}`);
   const { books } = (await listRes.json()) as {
-    books: { id: number; file_format: string }[];
+    books: { id: number; file_path: string }[];
   };
-  const book = books.find((b) => b.file_format === format);
-  expect(book, `fixtures should contain a ${format} book`).toBeTruthy();
+  const book = books.find((b) => b.file_path.split("/").pop() === fileName);
+  expect(book, `fixtures should contain ${fileName}`).toBeTruthy();
   return book!.id;
 }
 
@@ -49,7 +51,7 @@ const header = (page: Page) => page.getByRole("banner");
 
 test("image reader pages with horizontal swipes", async ({ page, signup }) => {
   await signup();
-  const bookId = await bookIdFor(page, "cbz");
+  const bookId = await bookIdFor(page, "sample.cbz");
   await page.goto(`/ui/books/${bookId}/read`);
   await expect(header(page).getByText("1 / 4")).toBeVisible();
 
@@ -65,7 +67,7 @@ test("image reader pages with horizontal swipes", async ({ page, signup }) => {
 
 test("image reader swipe follows RTL direction", async ({ page, signup }) => {
   await signup();
-  const bookId = await bookIdFor(page, "cbz");
+  const bookId = await bookIdFor(page, "sample.cbz");
   const res = await page.request.patch(`/api/books/${bookId}/progress`, {
     data: { settings: { direction: "rtl" } },
   });
@@ -79,7 +81,7 @@ test("image reader swipe follows RTL direction", async ({ page, signup }) => {
 
 test("PDF reader pages with horizontal swipes", async ({ page, signup }) => {
   await signup();
-  const bookId = await bookIdFor(page, "pdf");
+  const bookId = await bookIdFor(page, "sample.pdf");
   await page.goto(`/ui/books/${bookId}/read`);
   await expect(header(page).getByText("1 / 20")).toBeVisible();
 
@@ -89,7 +91,7 @@ test("PDF reader pages with horizontal swipes", async ({ page, signup }) => {
 
 test.describe("EPUB reader", () => {
   async function openEpub(page: Page) {
-    await page.goto(`/ui/books/${await bookIdFor(page, "epub")}/read`);
+    await page.goto(`/ui/books/${await bookIdFor(page, "sample.epub")}/read`);
     const scrubber = page.getByRole("slider");
     await expect(scrubber).toBeVisible({ timeout: 15_000 });
     // Let foliate settle on its first relocate before sampling.
