@@ -92,13 +92,13 @@ OPDS は Bearer トークン (`Authorization: Bearer …`) と HTTP Basic の両
 
 ## client (React SPA) の同梱
 
-本番 image では `client/` を `npm run build` した成果物が `public/ui/` に置かれるため、Rails は `/ui/*` 配下のリクエストすべてに対して `index.html` を返す(`SpaController`)。Thruster (Dockerfile の前段) が `public/ui/assets/*` のJS/CSS を直接配信する。
+本番 image では `client/` を `pnpm build` した成果物が `public/ui/` に置かれるため、Rails は `/ui/*` 配下のリクエストすべてに対して `index.html` を返す(`SpaController`)。Thruster (Dockerfile の前段) が `public/ui/assets/*` のJS/CSS を直接配信する。
 
 開発時に手動で確認したい場合:
 
 ```sh
 cd ../client
-npm run build -- --outDir ../server/public/ui --emptyOutDir
+pnpm build --outDir ../server/public/ui --emptyOutDir
 cd ../server
 bundle exec falcon serve --bind http://0.0.0.0:3000
 # → http://localhost:3000/ で SPA が立ち上がる

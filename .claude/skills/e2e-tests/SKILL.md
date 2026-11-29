@@ -1,7 +1,7 @@
 ---
 name: e2e-tests
 description: Run / debug Bookwall の Playwright e2e テスト。dev 環境ではなく test 環境を立ててブラウザ経由で動作検証する手順。
-allowed-tools: Bash(npx:*) Bash(npm:*) Bash(bundle:*) Bash(playwright-cli:*) Bash(curl:*)
+allowed-tools: Bash(pnpm:*) Bash(bundle:*) Bash(playwright-cli:*) Bash(curl:*)
 ---
 
 # Bookwall e2e テストの実行フロー
@@ -21,7 +21,7 @@ rspec を汚すことがない (rspec は常に `RAILS_ENV=test`)。
 | Rails (Falcon) | 3001 | `RAILS_ENV=test_e2e` + `BOOKWALL_E2E_RESET=1` 起動 |
 | Vite | 5174 | `BOOKWALL_API_TARGET=http://127.0.0.1:3001` で proxy |
 
-両者は `client/playwright.config.ts` の `webServer` 設定で **`npx playwright test` 実行時に自動起動** する。手動で立てる必要は基本ない (`reuseExistingServer: !CI` なので既に立っていれば再利用)。
+両者は `client/playwright.config.ts` の `webServer` 設定で **`pnpm exec playwright test` 実行時に自動起動** する。手動で立てる必要は基本ない (`reuseExistingServer: !CI` なので既に立っていれば再利用)。
 
 bind は `127.0.0.1` — localhost を `::1` だけにマップしている環境を踏まないため。
 
@@ -38,23 +38,23 @@ bind は `127.0.0.1` — localhost を `::1` だけにマップしている環�
 cd client
 
 # 全 e2e (desktop + mobile)
-npm run test:e2e
+pnpm test:e2e
 
 # desktop chromium のみ
-npx playwright test --project=desktop-chromium
+pnpm exec playwright test --project=desktop-chromium
 
 # 1 ファイル
-npx playwright test tests/e2e/smoke.spec.ts
+pnpm exec playwright test tests/e2e/smoke.spec.ts
 
 # UI モード (対話デバッグ)
-npm run test:e2e:ui
+pnpm test:e2e:ui
 
 # 失敗時にだけ trace と動画が残る (`use: { trace: "retain-on-failure", video: "retain-on-failure" }`)
 # trace を開く
-npx playwright show-trace test-results/<name>/trace.zip
+pnpm exec playwright show-trace test-results/<name>/trace.zip
 
 # HTML レポート
-npx playwright show-report
+pnpm exec playwright show-report
 ```
 
 ## 初回 / 壊れた時の test_e2e DB セットアップ

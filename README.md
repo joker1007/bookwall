@@ -13,7 +13,7 @@ https://github.com/user-attachments/assets/1400a191-5fb3-4c34-a9fe-e6dc734a637e
 Regenerate it with:
 
 ```sh
-cd client && npm run demo:video
+cd client && pnpm demo:video
 # Playwright outputs client/test-results/.../video.webm. Transcode it to mp4
 # so GitHub's README viewer can play it inline:
 ffmpeg -y -i client/test-results/tour-Bookwall-guided-tour-desktop-chromium/video.webm \
@@ -76,14 +76,14 @@ ffmpeg -y -i client/test-results/tour-Bookwall-guided-tour-desktop-chromium/vide
 ### 1. System requirements
 
 - Ruby 4.0.3+
-- Node.js 22+ / npm
+- Node.js 22+ / pnpm (version pinned by `packageManager` in `client/package.json`)
 - SQLite 3 (build with FTS5 enabled)
 
 ### 2. Install dependencies
 
 ```sh
 (cd server && bundle install && bin/rails db:setup)
-(cd client && npm install)
+(cd client && pnpm install)
 ```
 
 ### 3. Start the dev servers together

@@ -10,7 +10,7 @@
 - **TanStack Query v5** — サーバー状態 (書籍 / セッション / トークン / 読書進捗)
 - **Zustand** — クライアント状態 (`displayMode`, `sortOrder` を `persist` で localStorage に保存)
 - **react-i18next** — 日英 i18n (`src/locales/{en,ja}.json`)
-- **foliate-js** — EPUB レンダラ (`<foliate-view>` カスタム要素 / iframe + shadow DOM)。ローカル修正は `patches/` に置き、`npm install` 時に **patch-package** で適用
+- **foliate-js** — EPUB レンダラ (`<foliate-view>` カスタム要素 / iframe + shadow DOM)。ローカル修正は `patches/` に置き、`pnpm install` 時に pnpm が適用 (`pnpm-workspace.yaml` の `patchedDependencies`)
 - **PDF.js** — PDF レンダラ
 - **lucide-react** — アイコン
 
@@ -21,8 +21,8 @@
 client だけ単独で動かしたいときは:
 
 ```sh
-npm install
-npm run dev          # Vite (http://localhost:5173)
+pnpm install
+pnpm dev          # Vite (http://localhost:5173)
 ```
 
 ## ビルド
@@ -30,14 +30,14 @@ npm run dev          # Vite (http://localhost:5173)
 開発用バンドル:
 
 ```sh
-npm run build
+pnpm build
 # → client/dist/ に index.html + assets を吐く
 ```
 
 サーバに同梱するときは出力先を server/public/ui に切り替える:
 
 ```sh
-npm run build -- --outDir ../server/public/ui --emptyOutDir
+pnpm build --outDir ../server/public/ui --emptyOutDir
 ```
 
 see. [Dockerfile](../Dockerfile)
@@ -50,7 +50,7 @@ client/
 ├── vite.config.ts              # base="/ui/" + dev proxy + path alias @/
 ├── tsconfig.app.json           # paths: { "@/*": ["./src/*"] }
 ├── components.json             # shadcn/ui 設定
-├── patches/                    # patch-package のパッチ (foliate-js)
+├── patches/                    # pnpm のパッチ (foliate-js)
 ├── tests/e2e/                  # Playwright e2e (playwright.config.ts 参照)
 └── src/
     ├── main.tsx
@@ -131,7 +131,7 @@ client/
   表紙の進捗バーやホームのカルーセルが同期する。
 - **Pointer Events**: 進捗スクラバーや左右クリックゾーンはマウス / タッチ
   両方を Pointer Events で扱う (タッチドラッグ中も hover プレビューが追従)。
-- **shadcn の add 時の落とし穴**: `npx shadcn@latest add …` が
+- **shadcn の add 時の落とし穴**: `pnpm dlx shadcn@latest add …` が
   `@/components/ui/` を literal なディレクトリとして生成することがある (tsconfig に
   baseUrl が無いため)。生成後は `mv "@/components/ui/"* src/components/ui/ &&
   rm -rf "@/"` で本来のパスに移す。

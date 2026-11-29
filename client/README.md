@@ -10,7 +10,7 @@
 - **TanStack Query v5** — server state (books / session / tokens / reading progress)
 - **Zustand** — client state (`displayMode` and `sortOrder` are persisted to localStorage via `persist`)
 - **react-i18next** — JA/EN i18n (`src/locales/{en,ja}.json`)
-- **foliate-js** — EPUB renderer (`<foliate-view>` custom element / iframe + shadow DOM). Local fixes live in `patches/` and are applied by **patch-package** on `npm install`
+- **foliate-js** — EPUB renderer (`<foliate-view>` custom element / iframe + shadow DOM). Local fixes live in `patches/` and are applied by pnpm on `pnpm install` (`patchedDependencies` in `pnpm-workspace.yaml`)
 - **PDF.js** — PDF renderer
 - **lucide-react** — icons
 
@@ -21,8 +21,8 @@ Normally you just run `bin/dev` on the server side; foreman starts both Rails (F
 To run the client alone:
 
 ```sh
-npm install
-npm run dev          # Vite (http://localhost:5173)
+pnpm install
+pnpm dev          # Vite (http://localhost:5173)
 ```
 
 ## Build
@@ -30,14 +30,14 @@ npm run dev          # Vite (http://localhost:5173)
 Development bundle:
 
 ```sh
-npm run build
+pnpm build
 # → Emits index.html + assets into client/dist/
 ```
 
 When bundling alongside the server, switch the output directory to server/public/ui:
 
 ```sh
-npm run build -- --outDir ../server/public/ui --emptyOutDir
+pnpm build --outDir ../server/public/ui --emptyOutDir
 ```
 
 See [Dockerfile](../Dockerfile).
@@ -50,7 +50,7 @@ client/
 ├── vite.config.ts              # base="/ui/" + dev proxy + path alias @/
 ├── tsconfig.app.json           # paths: { "@/*": ["./src/*"] }
 ├── components.json             # shadcn/ui config
-├── patches/                    # patch-package patches (foliate-js)
+├── patches/                    # pnpm patches (foliate-js)
 ├── tests/e2e/                  # Playwright e2e (see playwright.config.ts)
 └── src/
     ├── main.tsx
@@ -136,7 +136,7 @@ client/
 - **Pointer Events**: the progress scrubber and the left/right click zones
   handle mouse and touch uniformly via Pointer Events (hover preview keeps
   tracking during touch drags).
-- **shadcn gotcha when adding components**: `npx shadcn@latest add …` sometimes
+- **shadcn gotcha when adding components**: `pnpm dlx shadcn@latest add …` sometimes
   generates a literal `@/components/ui/` directory (because there's no
   `baseUrl` in tsconfig). After generation, move them back with
   `mv "@/components/ui/"* src/components/ui/ && rm -rf "@/"`.
