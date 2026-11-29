@@ -4,6 +4,7 @@
     "config:recommended"
   ],
   "automergeStrategy": "merge-commit",
+  "npmrc": "allow-remote=all",
   "packageRules": [
     {
       "description": "Minor and patch updates are automerged for every manager (bundler, npm, gradle, gradle-wrapper). Majors still get a manual review.",
