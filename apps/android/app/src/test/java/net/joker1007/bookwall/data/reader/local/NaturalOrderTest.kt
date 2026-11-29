@@ -22,6 +22,22 @@ class NaturalOrderTest {
     }
 
     @Test
+    fun `sorts a directory of equal-length names lexicographically`() {
+        val names = listOf(
+            "x/cover.jpeg", "x/o/image_rsrc3A0.jpg", "x/o/image_rsrc300.jpg",
+            "x/o/image_rsrc2ZZ.jpg", "x/o/image_rsrc39Z.jpg",
+        )
+
+        assertEquals(
+            listOf(
+                "x/cover.jpeg", "x/o/image_rsrc2ZZ.jpg", "x/o/image_rsrc300.jpg",
+                "x/o/image_rsrc39Z.jpg", "x/o/image_rsrc3A0.jpg",
+            ),
+            NaturalOrder.sort(names),
+        )
+    }
+
+    @Test
     fun `moves the first front-cover-named file to the front`() {
         val names = listOf(
             "10.jpg", "2.jpg", "back-cover.jpg", "表紙裏.jpg",

@@ -11,11 +11,29 @@ object NaturalOrder : Comparator<String> {
     private val BACK_COVER_NAME = Regex("""(?<![a-z])(?:back|ura)(?![a-z])|裏""")
 
     /**
+     * [NaturalOrder], except that a directory whose file names all share one
+     * length (zero-padded or base-36 IDs like "image_rsrc3A0") is put in
+     * lexicographic order among the slots it already holds. Mirrors the
+     * server's `Parsers.natural_sort`.
+     */
+    fun sort(names: List<String>): List<String> {
+        val sorted = names.sortedWith(this).toMutableList()
+        val lexical = compareBy<String> { it.lowercase() }.thenBy { it }
+        sorted.indices.groupBy { sorted[it].substringBeforeLast('/', ".") }.values.forEach { slots ->
+            val group = slots.map { sorted[it] }
+            val lengths = group.map { it.substringAfterLast('/').codePointCount() }.distinct()
+            if (group.size < 2 || lengths.size > 1) return@forEach
+            slots.zip(group.sortedWith(lexical)).forEach { (i, name) -> sorted[i] = name }
+        }
+        return sorted
+    }
+
+    /**
      * Natural order, with the first file explicitly named as a front cover
      * moved to the front. Mirrors the server's `Parsers.order_pages`.
      */
     fun orderPages(names: List<String>): List<String> {
-        val sorted = names.sortedWith(this)
+        val sorted = sort(names)
         val cover = sorted.firstOrNull(::isCoverName) ?: return sorted
         return listOf(cover) + (sorted - cover)
     }
@@ -50,4 +68,6 @@ object NaturalOrder : Comparator<String> {
     }
 
     private fun Char.isAsciiDigit() = this in '0'..'9'
+
+    private fun String.codePointCount() = codePointCount(0, length)
 }

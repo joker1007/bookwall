@@ -38,6 +38,14 @@ RSpec.describe Parsers do
         %w[a.jpg ch2/2.jpg ch2/010.jpg ch10/001.jpg cover.jpg Page1.jpg page01.jpg page1.jpg page2.jpg Page10.jpg]
       )
     end
+
+    it "sorts a directory of equal-length names lexicographically" do
+      names = %w[x/cover.jpeg x/o/image_rsrc3A0.jpg x/o/image_rsrc300.jpg x/o/image_rsrc2ZZ.jpg x/o/image_rsrc39Z.jpg]
+
+      expect(described_class.natural_sort(names)).to eq(
+        %w[x/cover.jpeg x/o/image_rsrc2ZZ.jpg x/o/image_rsrc300.jpg x/o/image_rsrc39Z.jpg x/o/image_rsrc3A0.jpg]
+      )
+    end
   end
 
   describe ".order_pages" do
