@@ -16,7 +16,6 @@
     {
       "description": "Collect patch updates across every manager into a single PR. AGP stays out because it is merged by hand.",
       "matchPackageNames": [
-        "*",
         "!com.android.tools.build:gradle",
         "!com.android.application"
       ],
@@ -29,7 +28,6 @@
     {
       "description": "Collect minor updates across every manager into a single PR, separate from the patch group. AGP stays out because it is merged by hand.",
       "matchPackageNames": [
-        "*",
         "!com.android.tools.build:gradle",
         "!com.android.application"
       ],
