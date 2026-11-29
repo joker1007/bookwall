@@ -57,7 +57,7 @@ export default defineConfig({
     },
     {
       name: "vite",
-      command: "npm run dev -- --host 127.0.0.1",
+      command: "pnpm dev --host 127.0.0.1",
       cwd: ".",
       env: {
         BOOKWALL_API_TARGET: `http://${RAILS_HOST}:${RAILS_PORT}`,

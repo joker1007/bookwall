@@ -1,7 +1,7 @@
-diff --git a/node_modules/foliate-js/epub.js b/node_modules/foliate-js/epub.js
-index d2b2eb3..e072931 100644
---- a/node_modules/foliate-js/epub.js
-+++ b/node_modules/foliate-js/epub.js
+diff --git a/epub.js b/epub.js
+index d2b2eb3e8c0ee4606842326f6ae11e853ccf6802..e0729316814e17f24a13b564a46e613ab569ccf3 100644
+--- a/epub.js
++++ b/epub.js
 @@ -295,7 +295,7 @@ const getMetadata = opf => {
          dc.creator?.map(makeContributor)?.map(remapContributor('author')) ?? [],
          dc.contributor?.map(makeContributor)?.map(remapContributor('contributor')) ?? []))

@@ -93,13 +93,13 @@ OPDS accepts both Bearer tokens (`Authorization: Bearer …`) and HTTP Basic.
 
 ## Bundling the client (React SPA)
 
-In production images, `client/` is built via `npm run build` and the output lands in `public/ui/`, so Rails returns `index.html` for every request under `/ui/*` (`SpaController`). Thruster (the front layer in the Dockerfile) directly serves the JS / CSS under `public/ui/assets/*`.
+In production images, `client/` is built via `pnpm build` and the output lands in `public/ui/`, so Rails returns `index.html` for every request under `/ui/*` (`SpaController`). Thruster (the front layer in the Dockerfile) directly serves the JS / CSS under `public/ui/assets/*`.
 
 To verify this manually in development:
 
 ```sh
 cd ../client
-npm run build -- --outDir ../server/public/ui --emptyOutDir
+pnpm build --outDir ../server/public/ui --emptyOutDir
 cd ../server
 bundle exec falcon serve --bind http://0.0.0.0:3000
 # → The SPA boots at http://localhost:3000/

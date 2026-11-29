@@ -26,14 +26,16 @@ ARG RUBY_VERSION=4.0.3
 # -------- Stage 1: build the React client --------
 FROM node:26-slim AS client_build
 WORKDIR /client
-COPY client/package*.json ./
-# patches/ must be present before `npm ci`, since the postinstall hook runs
-# patch-package and would otherwise find no patches to apply (leaving
-# foliate-js unpatched in the production bundle).
+# Node 25+ no longer ships corepack, so install the pnpm pinned by
+# packageManager in package.json.
+COPY client/package.json client/pnpm-lock.yaml client/pnpm-workspace.yaml ./
+RUN npm install -g "$(node -p 'require("./package.json").packageManager')"
+# pnpm-workspace.yaml points at patches/, so it must be present before install
+# or foliate-js would ship unpatched.
 COPY client/patches ./patches
-RUN npm ci
+RUN pnpm install --frozen-lockfile
 COPY client/ ./
-RUN npm run build
+RUN pnpm build
 
 # -------- Stage 2: prepare Rails server --------
 FROM docker.io/library/ruby:${RUBY_VERSION}-slim AS server_base

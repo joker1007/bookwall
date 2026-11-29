@@ -15,7 +15,7 @@ Playwright で収録したガイドツアー (サインアップ → ライブ�
 再生成は以下のコマンド:
 
 ```sh
-cd client && npm run demo:video
+cd client && pnpm demo:video
 # Playwright は client/test-results/.../video.webm を吐くので、GitHub の
 # README ビューワで再生できる mp4 に再エンコードする:
 ffmpeg -y -i client/test-results/tour-Bookwall-guided-tour-desktop-chromium/video.webm \
@@ -78,14 +78,14 @@ ffmpeg -y -i client/test-results/tour-Bookwall-guided-tour-desktop-chromium/vide
 ### 1. システム要件
 
 - Ruby 4.0.3+
-- Node.js 22+ / npm
+- Node.js 22+ / pnpm (バージョンは `client/package.json` の `packageManager` で固定)
 - SQLite 3 (FTS5 が有効なビルド)
 
 ### 2. 依存をインストール
 
 ```sh
 (cd server && bundle install && bin/rails db:setup)
-(cd client && npm install)
+(cd client && pnpm install)
 ```
 
 ### 3. 開発サーバを一括起動
