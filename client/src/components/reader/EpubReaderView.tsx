@@ -32,6 +32,7 @@ import {
 } from "@/components/reader/ReaderSettingsFields";
 import { useFullscreen } from "@/hooks/useFullscreen";
 import { useReaderKeyboard } from "@/hooks/useReaderKeyboard";
+import { useSwipePaging } from "@/hooks/useSwipePaging";
 import { cn } from "@/lib/utils";
 import {
   useReadingProgress,
@@ -447,9 +448,10 @@ export function EpubReaderView({ book }: EpubReaderViewProps) {
     else goBack();
   }, [isFullscreen, exitFullscreen, goBack]);
 
+  const overlayOpen = settingsOpen || tocOpen || hotkeysOpen;
   useReaderKeyboard({
     direction: effectiveDirection,
-    paused: settingsOpen || tocOpen || hotkeysOpen,
+    paused: overlayOpen,
     onNext: goNext,
     onPrev: goPrev,
     onToggleHotkeys: toggleHotkeys,
@@ -459,6 +461,14 @@ export function EpubReaderView({ book }: EpubReaderViewProps) {
 
   const onLeftHalfClick = effectiveDirection === "ltr" ? goPrev : goNext;
   const onRightHalfClick = effectiveDirection === "ltr" ? goNext : goPrev;
+  // Swipe follows the tap zones: finger moving left reveals the right side.
+  const swipeRef = useSwipePaging({
+    onSwipeLeft: onRightHalfClick,
+    onSwipeRight: onLeftHalfClick,
+    paused: overlayOpen,
+    // foliate pages its own iframe on swipe; only the edge tap zones need us.
+    excludeRef: containerRef,
+  });
 
   const goToToc = async (href: string) => {
     setTocOpen(false);
@@ -547,6 +557,7 @@ export function EpubReaderView({ book }: EpubReaderViewProps) {
       ) : null}
 
       <div
+        ref={swipeRef}
         role="presentation"
         className="relative flex-1 select-none overflow-hidden bg-white"
       >
