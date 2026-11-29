@@ -43,8 +43,20 @@ module Parsers
 
   # Digit runs compare numerically so "2.jpg" precedes "10.jpg"; ties fall back
   # to the raw name to keep the order deterministic.
+  #
+  # A directory whose file names all share one length is a fixed-width scheme
+  # (zero-padded, or base-36 IDs like Kindle's "image_rsrc3A0"), where plain
+  # lexicographic order is right and splitting "3A0" into 3/A/0 is not. Those
+  # files are reordered among the slots they already hold.
   def self.natural_sort(names)
-    names.sort_by { |name| [natural_key(name), name] }
+    sorted = names.sort_by { |name| [natural_key(name), name] }
+    sorted.each_index.group_by { |i| File.dirname(sorted[i]) }.each_value do |slots|
+      group = slots.map { |i| sorted[i] }
+      next if group.size < 2 || group.map { |n| File.basename(n).length }.uniq.size > 1
+
+      slots.zip(group.sort_by { |n| [n.downcase, n] }).each { |i, n| sorted[i] = n }
+    end
+    sorted
   end
 
   def self.natural_key(name)
