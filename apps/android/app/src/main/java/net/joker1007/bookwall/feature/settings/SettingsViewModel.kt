@@ -25,11 +25,7 @@ class SettingsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
     fun setWifiOnly(value: Boolean) {
-        viewModelScope.launch {
-            cacheSettingsRepository.setWifiOnly(value)
-            // Enqueued work keeps its constraints, so re-register the drainer.
-            bookCacheRepository.rescheduleDownloads()
-        }
+        viewModelScope.launch { cacheSettingsRepository.setWifiOnly(value) }
     }
 
     fun setAutoCacheOnRead(value: Boolean) {

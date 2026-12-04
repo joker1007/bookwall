@@ -32,11 +32,24 @@ class BookCacheDownloadWorker @AssistedInject constructor(
     serverRepository: ServerRepository,
     clientFactory: OkHttpClientFactory,
     repository: Provider<BookCacheRepository>,
+    settingsRepository: CacheSettingsRepository,
+    meteredNetwork: MeteredNetworkDetector,
+    notifier: CacheDownloadNotifier,
     clock: () -> Long,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : CoroutineWorker(context, params) {
 
-    private val drainer = BookCacheDrainer(dao, fileStore, serverRepository, clientFactory, repository, clock)
+    private val drainer = BookCacheDrainer(
+        dao,
+        fileStore,
+        serverRepository,
+        clientFactory,
+        repository,
+        settingsRepository,
+        meteredNetwork,
+        notifier,
+        clock,
+    )
 
     override suspend fun doWork(): Result = withContext(ioDispatcher) {
         runCatching { setForeground(getForegroundInfo()) }

@@ -33,17 +33,9 @@ class BookCacheRepositoryImplTest {
 
     private class FakeScheduler : CacheDownloadScheduler {
         var scheduled = 0
-        var rescheduled = 0
-        var lastWifiOnly: Boolean? = null
 
-        override fun schedule(wifiOnly: Boolean) {
+        override fun schedule() {
             scheduled++
-            lastWifiOnly = wifiOnly
-        }
-
-        override fun reschedule(wifiOnly: Boolean) {
-            rescheduled++
-            lastWifiOnly = wifiOnly
         }
     }
 
@@ -131,7 +123,6 @@ class BookCacheRepositoryImplTest {
         assertEquals("Author A, Author B", row.authors)
         assertEquals("1/42.cbz", row.fileName)
         assertEquals(1, scheduler.scheduled)
-        assertEquals(true, scheduler.lastWifiOnly)
     }
 
     @Test
@@ -277,14 +268,4 @@ class BookCacheRepositoryImplTest {
         assertTrue(BookCacheFileStore(tmp.root).fileFor("1/7.epub").exists())
     }
 
-    @Test
-    fun `rescheduleDownloads cancels and re-registers with current constraints`() = runTest {
-        settings.value = CacheSettings(wifiOnly = false)
-        val repo = repository()
-
-        repo.rescheduleDownloads()
-
-        assertEquals(1, scheduler.rescheduled)
-        assertEquals(false, scheduler.lastWifiOnly)
-    }
 }

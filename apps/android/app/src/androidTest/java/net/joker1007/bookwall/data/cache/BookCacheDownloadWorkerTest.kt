@@ -81,11 +81,7 @@ class BookCacheDownloadWorkerTest {
 
             override suspend fun setMaxCacheBytes(value: Long) = Unit
         }
-        val scheduler = object : CacheDownloadScheduler {
-            override fun schedule(wifiOnly: Boolean) = Unit
-
-            override fun reschedule(wifiOnly: Boolean) = Unit
-        }
+        val scheduler = CacheDownloadScheduler {}
         val repository = BookCacheRepositoryImpl(
             dao = dao,
             fileStore = fileStore,
@@ -107,6 +103,9 @@ class BookCacheDownloadWorkerTest {
                 serverRepository = serverRepository,
                 clientFactory = OkHttpClientFactory(OkHttpClient()),
                 repository = Provider { repository },
+                settingsRepository = settings,
+                meteredNetwork = { false },
+                notifier = {},
                 clock = { System.currentTimeMillis() },
                 ioDispatcher = Dispatchers.IO,
             )

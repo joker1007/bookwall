@@ -165,12 +165,8 @@ class BookCacheRepositoryImpl @Inject constructor(
         if (hasPending) scheduleWork()
     }
 
-    override suspend fun rescheduleDownloads() {
-        scheduler.reschedule(settingsRepository.settings.first().wifiOnly)
-    }
-
-    private suspend fun scheduleWork() {
-        scheduler.schedule(settingsRepository.settings.first().wifiOnly)
+    private fun scheduleWork() {
+        scheduler.schedule()
     }
 
     private fun deleteFiles(row: CachedBookEntity) {

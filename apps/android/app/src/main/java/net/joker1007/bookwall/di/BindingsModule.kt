@@ -6,9 +6,13 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import net.joker1007.bookwall.data.cache.BookCacheRepository
 import net.joker1007.bookwall.data.cache.BookCacheRepositoryImpl
+import net.joker1007.bookwall.data.cache.AndroidCacheDownloadNotifier
+import net.joker1007.bookwall.data.cache.CacheDownloadNotifier
 import net.joker1007.bookwall.data.cache.CacheDownloadScheduler
 import net.joker1007.bookwall.data.cache.CacheSettingsRepository
+import net.joker1007.bookwall.data.cache.ConnectivityMeteredNetworkDetector
 import net.joker1007.bookwall.data.cache.DataStoreCacheSettingsRepository
+import net.joker1007.bookwall.data.cache.MeteredNetworkDetector
 import net.joker1007.bookwall.data.cache.WorkManagerCacheDownloadScheduler
 import net.joker1007.bookwall.data.crypto.KeystoreSecretCipher
 import net.joker1007.bookwall.data.crypto.SecretCipher
@@ -83,6 +87,12 @@ abstract class BindingsModule {
     @Binds
     @Singleton
     abstract fun bindCacheDownloadScheduler(impl: WorkManagerCacheDownloadScheduler): CacheDownloadScheduler
+
+    @Binds
+    abstract fun bindMeteredNetworkDetector(impl: ConnectivityMeteredNetworkDetector): MeteredNetworkDetector
+
+    @Binds
+    abstract fun bindCacheDownloadNotifier(impl: AndroidCacheDownloadNotifier): CacheDownloadNotifier
 
     @Binds
     @Singleton

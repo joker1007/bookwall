@@ -54,5 +54,4 @@ class FakeBookCacheRepository : BookCacheRepository {
 
     override suspend fun reconcile() = Unit
 
-    override suspend fun rescheduleDownloads() = Unit
 }
