@@ -119,12 +119,13 @@ RSpec.describe "Opds::Downloads", type: :request do
       let(:book) { create(:book, library: library, file_format: :cbz, title: "Sample CBZ", file_path: "sample.cbz") }
       let(:full) { Rails.root.join("spec/fixtures/files/sample.cbz").binread }
 
-      it "advertises range support and a strong ETag on the full response" do
+      it "advertises range support, a strong ETag and no compression on the full response" do
         get "/opds/books/#{book.id}/file.cbz", headers: {"Authorization" => auth_header}
 
         expect(response).to have_http_status(:ok)
         expect(response.headers["Accept-Ranges"]).to eq("bytes")
         expect(response.headers["ETag"]).to match(/\A"[^"]+"\z/)
+        expect(response.headers["Content-Encoding"]).to eq("identity")
       end
 
       it "streams a 206 partial response for a suffix range" do
@@ -135,6 +136,7 @@ RSpec.describe "Opds::Downloads", type: :request do
         expect(response.headers["Content-Length"]).to eq((full.bytesize - 10).to_s)
         expect(response.media_type).to eq("application/x-cbz")
         expect(response.headers["Content-Disposition"]).to include('filename="Sample CBZ.cbz"')
+        expect(response.headers["Content-Encoding"]).to eq("identity")
         expect(response.body.b).to eq(full.byteslice(10..))
       end
 

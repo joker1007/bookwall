@@ -118,7 +118,7 @@ module Api
       @book.correct_file_size!(File.size(resolved))
       etag = @book.updated_at.to_i.to_s
       response.set_header("Cache-Control", "private, max-age=31536000, immutable")
-      response.set_header("Accept-Ranges", "bytes")
+      set_book_file_headers
       return unless stale?(strong_etag: etag)
 
       mime = Books::FileFormat.mime(@book.file_format)
