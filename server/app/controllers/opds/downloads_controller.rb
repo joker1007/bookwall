@@ -45,7 +45,7 @@ module Opds
     def send_single_file(book, path)
       mime = Books::FileFormat.mime(book.file_format)
       filename = Books::FileFormat.download_filename(book)
-      response.set_header("Accept-Ranges", "bytes")
+      set_book_file_headers
       return unless stale?(strong_etag: book.updated_at.to_i.to_s)
       return if serve_byte_range(path, type: mime, filename: filename)
 

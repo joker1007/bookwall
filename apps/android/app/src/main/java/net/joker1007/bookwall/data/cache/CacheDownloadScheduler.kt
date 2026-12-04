@@ -8,20 +8,23 @@ import androidx.work.WorkManager
 import javax.inject.Inject
 
 /** Registers the background download drainer; behind an interface for JVM tests. */
-interface CacheDownloadScheduler {
-    fun schedule(wifiOnly: Boolean)
-
-    /** Constraints of enqueued work cannot change, so cancel and re-register. */
-    fun reschedule(wifiOnly: Boolean)
+fun interface CacheDownloadScheduler {
+    fun schedule()
 }
 
+/**
+ * The Wi-Fi-only setting is not a WorkManager constraint: the drainer cancels
+ * the queue on a metered network so the user learns why nothing downloads.
+ */
 class WorkManagerCacheDownloadScheduler @Inject constructor(
     private val workManager: WorkManager,
 ) : CacheDownloadScheduler {
 
-    override fun schedule(wifiOnly: Boolean) {
+    override fun schedule() {
+        // Work enqueued by older versions waits for an unmetered network.
+        workManager.cancelUniqueWork(LEGACY_WORK_NAME)
         val constraints = Constraints.Builder()
-            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
         val request = OneTimeWorkRequestBuilder<BookCacheDownloadWorker>()
             .setConstraints(constraints)
@@ -29,12 +32,8 @@ class WorkManagerCacheDownloadScheduler @Inject constructor(
         workManager.enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
     }
 
-    override fun reschedule(wifiOnly: Boolean) {
-        workManager.cancelUniqueWork(WORK_NAME)
-        schedule(wifiOnly)
-    }
-
     companion object {
-        const val WORK_NAME = "book_cache_download"
+        const val WORK_NAME = "book_cache_download_v2"
+        private const val LEGACY_WORK_NAME = "book_cache_download"
     }
 }

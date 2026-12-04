@@ -43,6 +43,4 @@ interface BookCacheRepository {
     /** Startup pass: drop orphans, resume interrupted downloads. */
     suspend fun reconcile()
 
-    /** Re-registers the download work, e.g. after the Wi-Fi-only setting changed. */
-    suspend fun rescheduleDownloads()
 }

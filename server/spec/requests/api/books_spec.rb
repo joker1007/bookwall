@@ -253,7 +253,7 @@ RSpec.describe "Api::Books", type: :request do
       expect(response).to have_http_status(:not_modified)
     end
 
-    it "advertises range support on the full response" do
+    it "advertises range support and opts out of proxy compression on the full response" do
       sign_in!
       book = create(:book, library: lib, file_format: :pdf,
         file_path: "sample.pdf")
@@ -262,6 +262,7 @@ RSpec.describe "Api::Books", type: :request do
 
       expect(response).to have_http_status(:ok)
       expect(response.headers["Accept-Ranges"]).to eq("bytes")
+      expect(response.headers["Content-Encoding"]).to eq("identity")
     end
 
     it "serves a 206 partial response for a byte range" do

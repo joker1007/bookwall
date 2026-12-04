@@ -28,7 +28,15 @@ module ByteRangeServing
     end
   end
 
-  private
+private
+
+# Thruster gzips anything without a Content-Encoding. Books are already
+# compressed, and gzip drops Content-Length, which clients use to tell a
+# complete download from a dropped connection.
+def set_book_file_headers
+  response.set_header("Accept-Ranges", "bytes")
+  response.set_header("Content-Encoding", "identity")
+end
 
   # Returns false (caller does the full send_file) for no/multipart range
   # requests and for an If-Range that does not match the current ETag.

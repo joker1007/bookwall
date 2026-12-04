@@ -1,6 +1,7 @@
 package net.joker1007.bookwall.data.cache
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import net.joker1007.bookwall.data.db.CachedBookDao
 import net.joker1007.bookwall.data.db.CachedBookEntity
 import net.joker1007.bookwall.data.db.CachedBookStatus
@@ -21,20 +22,30 @@ import javax.inject.Provider
  * An interrupted download keeps its part file and is resumed with a Range
  * request (If-Range guards against the server file having changed). Only an
  * attempt that made no progress counts against [MAX_RETRIES]; an attempt the
- * server restarted from byte 0 never counts as progress.
- */
+* server restarted from byte 0 never counts as progress.
+*
+* With the Wi-Fi-only setting on a metered network, every queued download is
+* cancelled and the user is notified, rather than left waiting for Wi-Fi.
+*/
 class BookCacheDrainer(
     private val dao: CachedBookDao,
     private val fileStore: BookCacheFileStore,
     private val serverRepository: ServerRepository,
     private val clientFactory: OkHttpClientFactory,
     private val repository: Provider<BookCacheRepository>,
+    private val settingsRepository: CacheSettingsRepository,
+    private val meteredNetwork: MeteredNetworkDetector,
+    private val notifier: CacheDownloadNotifier,
     private val clock: () -> Long,
 ) {
     suspend fun drain() {
         dao.requeueDownloading()
         while (true) {
-            val row = dao.nextPending() ?: break
+val row = dao.nextPending() ?: break
+if (blockedByMeteredNetwork()) {
+    cancelQueuedOnMeteredNetwork()
+    break
+}
             val server = serverRepository.getServer(row.serverId)
             if (server == null) {
                 dao.updateStatus(row.serverId, row.bookId, CachedBookStatus.FAILED)
@@ -45,8 +56,11 @@ class BookCacheDrainer(
             try {
                 download(server, row, part, attempt)
                 repository.get().enforceLimit()
-            } catch (e: CancelledByUser) {
-                part.delete()
+} catch (e: CancelledByUser) {
+    part.delete()
+} catch (e: MeteredNetworkDetected) {
+    cancelQueuedOnMeteredNetwork()
+    break
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -105,7 +119,8 @@ class BookCacheDrainer(
                         lastCheck = copied
                         // A deleted row means the user cancelled this download.
                         val current = dao.find(row.serverId, row.bookId) ?: throw CancelledByUser()
-                        if (current.status != CachedBookStatus.DOWNLOADING) throw CancelledByUser()
+if (current.status != CachedBookStatus.DOWNLOADING) throw CancelledByUser()
+if (blockedByMeteredNetwork()) throw MeteredNetworkDetected()
                     }
                     val now = clock()
                     if (now - lastReport >= PROGRESS_INTERVAL_MS) {
@@ -180,7 +195,20 @@ class BookCacheDrainer(
         }.getOrNull()
     }
 
-    private class CancelledByUser : Exception()
+private suspend fun blockedByMeteredNetwork(): Boolean =
+    settingsRepository.settings.first().wifiOnly && meteredNetwork.isMetered()
+
+private suspend fun cancelQueuedOnMeteredNetwork() {
+    val queued = dao.all().filter {
+        it.status == CachedBookStatus.PENDING || it.status == CachedBookStatus.DOWNLOADING
+    }
+    queued.forEach { repository.get().delete(it.serverId, it.bookId) }
+    notifier.notifyCancelledOnMeteredNetwork(queued.map { it.title })
+}
+
+private class CancelledByUser : Exception()
+
+private class MeteredNetworkDetected : Exception()
 
     private class ContentRange(val start: Long, val total: Long?) {
         companion object {
