@@ -49,6 +49,7 @@ data class ReaderUiState(
     val direction: ReadingDirection = ReadingDirection.RTL,
     val spreadMode: SpreadMode = SpreadMode.OFF,
     val fitMode: FitMode = FitMode.WIDTH,
+    val wideSingle: Boolean = false,
     /** Shifts spread pairing by one page to realign mismatched spreads (0 or 1). */
     val pageOffset: Int = 0,
     val menuVisible: Boolean = false,
@@ -129,6 +130,7 @@ class ReaderViewModel @Inject constructor(
                     direction = saved?.direction ?: it.direction,
                     spreadMode = saved?.spreadMode ?: it.spreadMode,
                     fitMode = saved?.fitMode ?: it.fitMode,
+                    wideSingle = saved?.wideSingle ?: it.wideSingle,
                 )
             }
             // Resolve the next volume off the critical path: it needs a network
@@ -218,6 +220,12 @@ class ReaderViewModel @Inject constructor(
         persist()
     }
 
+    fun setWideSingle(enabled: Boolean) {
+        if (enabled == _state.value.wideSingle) return
+        _state.update { it.copy(wideSingle = enabled) }
+        persist()
+    }
+
     fun setFitMode(mode: FitMode) {
         if (mode == _state.value.fitMode) return
         _state.update { it.copy(fitMode = mode) }
@@ -263,6 +271,7 @@ class ReaderViewModel @Inject constructor(
                     direction = s.direction,
                     spreadMode = s.spreadMode,
                     fitMode = s.fitMode,
+                    wideSingle = s.wideSingle,
                 ),
             )
         }

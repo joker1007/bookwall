@@ -8,4 +8,6 @@ data class ReaderState(
     val direction: ReadingDirection = ReadingDirection.RTL,
     val spreadMode: SpreadMode = SpreadMode.OFF,
     val fitMode: FitMode = FitMode.WIDTH,
+    /** In a spread, show landscape pages alone instead of pairing them. */
+    val wideSingle: Boolean = false,
 )

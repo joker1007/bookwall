@@ -10,7 +10,7 @@ import androidx.room.RoomDatabase
         EpubProgressEntity::class,
         CachedBookEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class BookwallDatabase : RoomDatabase() {

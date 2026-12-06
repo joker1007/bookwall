@@ -201,20 +201,26 @@ fun ReaderScreen(
                 val spreadEnabled = state.spreadMode.isEnabled(landscape = isLandscape)
                 val fitMode = state.fitMode.effective(spreadEnabled)
                 val halfEnabled = fitMode == FitMode.HALF
-                // Pages found to be portrait once loaded; half mode keeps those whole.
-                val wholePages = remember { mutableStateMapOf<Int, Boolean>() }
+                // Whether each page is landscape, learned as its image loads.
+                val landscapePages = remember { mutableStateMapOf<Int, Boolean>() }
                 val halfSlots by remember(state.pageCount, halfEnabled) {
                     derivedStateOf {
-                        if (halfEnabled) buildHalfSlots(state.pageCount, wholePages.keys.toSet()) else emptyList()
+                        if (halfEnabled) {
+                            // Portrait pages are not split.
+                            buildHalfSlots(state.pageCount, landscapePages.filterValues { !it }.keys)
+                        } else {
+                            emptyList()
+                        }
                     }
                 }
-                val slots = remember(state.pageCount, spreadEnabled, state.pageOffset, halfSlots) {
-                    if (halfEnabled) {
-                        halfSlots.map { listOf(it.page) }
-                    } else {
-                        buildSpreads(state.pageCount, spreadEnabled, state.pageOffset)
+                val wideSingle = spreadEnabled && state.wideSingle
+                val spreadSlots by remember(state.pageCount, spreadEnabled, state.pageOffset, wideSingle) {
+                    derivedStateOf {
+                        val wide = if (wideSingle) landscapePages.filterValues { it }.keys else emptySet()
+                        buildSpreads(state.pageCount, spreadEnabled, state.pageOffset, wide)
                     }
                 }
+                val slots = if (halfEnabled) halfSlots.map { listOf(it.page) } else spreadSlots
 
                 key(spreadEnabled, state.pageOffset, halfEnabled) {
                     val scope = rememberCoroutineScope()
@@ -279,11 +285,14 @@ fun ReaderScreen(
                         reverseLayout = state.direction == ReadingDirection.RTL,
                         beyondViewportPageCount = 1,
                         userScrollEnabled = !zoomed,
-                        // Keyed so the shown half stays put when an earlier page turns out to be portrait.
-                        key = if (halfEnabled) {
-                            { index -> halfSlots.getOrNull(index)?.let { "${it.page}:${it.part}" } ?: index }
-                        } else {
-                            null
+                        // Keyed so the view stays put when slots are regrouped as page
+                        // orientations become known.
+                        key = { index ->
+                            if (halfEnabled) {
+                                halfSlots.getOrNull(index)?.let { "${it.page}:${it.part}" } ?: index
+                            } else {
+                                slots.getOrNull(index)?.firstOrNull() ?: index
+                            }
                         },
                         modifier = Modifier
                             .fillMaxSize()
@@ -294,7 +303,9 @@ fun ReaderScreen(
                             direction = state.direction,
                             fitMode = fitMode,
                             halfPart = halfSlots.getOrNull(slotIndex)?.part ?: HalfPart.WHOLE,
-                            onPortraitPage = { page -> wholePages[page] = true },
+                            onPageOrientation = { page, landscape ->
+                                if (landscapePages[page] != landscape) landscapePages[page] = landscape
+                            },
                             pageSource = viewModel.pageSource,
                             imageLoader = imageLoader,
                             onTapZone = dispatchTap,
@@ -360,10 +371,12 @@ fun ReaderScreen(
             spreadMode = state.spreadMode,
             spreadEnabled = state.spreadMode.isEnabled(landscape = isLandscape),
             fitMode = state.fitMode,
+            wideSingle = state.wideSingle,
             tapConfig = tapConfig,
             onDirectionChange = viewModel::setDirection,
             onSpreadModeChange = viewModel::setSpreadMode,
             onFitModeChange = viewModel::setFitMode,
+            onWideSingleChange = viewModel::setWideSingle,
             onNudgeOffset = viewModel::nudgeOffset,
             onZoneAction = viewModel::setZoneAction,
             onDismiss = viewModel::closeSettings,
@@ -387,7 +400,7 @@ private fun SpreadSlot(
     direction: ReadingDirection,
     fitMode: FitMode,
     halfPart: HalfPart,
-    onPortraitPage: (Int) -> Unit,
+    onPageOrientation: (page: Int, landscape: Boolean) -> Unit,
     pageSource: PageSource?,
     imageLoader: ImageLoader?,
     onTapZone: (TapZone) -> Unit,
@@ -474,7 +487,7 @@ private fun SpreadSlot(
                             // The half read first sits on the side reading starts from.
                             showRight = (halfPart == HalfPart.FIRST) == (direction == ReadingDirection.RTL),
                             onLoading = onLoading,
-                            onPortrait = { onPortraitPage(page) },
+                            onOrientation = { landscape -> onPageOrientation(page, landscape) },
                         )
                         fitMode != FitMode.WIDTH -> HeightFitPage(page, model, loader, direction, zoom, onLoading)
                         else -> AsyncImage(
@@ -483,7 +496,10 @@ private fun SpreadSlot(
                             imageLoader = loader,
                             contentScale = ContentScale.Fit,
                             alignment = alignment,
-                            onState = { state -> onLoading(state is AsyncImagePainter.State.Loading) },
+                            onState = { state ->
+                                onLoading(state is AsyncImagePainter.State.Loading)
+                                state.aspectRatio()?.let { onPageOrientation(page, it > 1f) }
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -577,7 +593,7 @@ private fun HeightFitPage(
  * One half of a landscape page, fitted to the screen. The image is laid out on
  * a canvas twice the screen width, so the requested half fits the screen and is
  * decoded at that resolution; the other half is clipped away. Nothing is drawn
- * until the page is known to be landscape; a portrait one is reported instead.
+ * until the page is known to be landscape.
  */
 @Composable
 private fun HalfPage(
@@ -586,7 +602,7 @@ private fun HalfPage(
     imageLoader: ImageLoader,
     showRight: Boolean,
     onLoading: (Boolean) -> Unit,
-    onPortrait: () -> Unit,
+    onOrientation: (landscape: Boolean) -> Unit,
 ) {
     var aspect by remember(page) { mutableFloatStateOf(0f) }
     AsyncImage(
@@ -598,7 +614,7 @@ private fun HalfPage(
             onLoading(state is AsyncImagePainter.State.Loading)
             state.aspectRatio()?.let {
                 aspect = it
-                if (it <= 1f) onPortrait()
+                onOrientation(it > 1f)
             }
         },
         modifier = Modifier
@@ -649,10 +665,12 @@ private fun ReaderSettingsSheet(
     spreadMode: SpreadMode,
     spreadEnabled: Boolean,
     fitMode: FitMode,
+    wideSingle: Boolean,
     tapConfig: TapZoneConfig,
     onDirectionChange: (ReadingDirection) -> Unit,
     onSpreadModeChange: (SpreadMode) -> Unit,
     onFitModeChange: (FitMode) -> Unit,
+    onWideSingleChange: (Boolean) -> Unit,
     onNudgeOffset: () -> Unit,
     onZoneAction: (TapZone, TapAction) -> Unit,
     onDismiss: () -> Unit,
@@ -693,6 +711,14 @@ private fun ReaderSettingsSheet(
                     "横向きのときだけ見開きで表示します。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (spreadMode != SpreadMode.OFF) {
+                SettingSwitchRow(
+                    label = "横長のページは 1 枚で表示",
+                    checked = wideSingle,
+                    onCheckedChange = onWideSingleChange,
+                    testTag = ReaderTags.WIDE_SINGLE_SWITCH,
                 )
             }
             if (spreadEnabled) {
@@ -943,6 +969,7 @@ object ReaderTags {
     const val DIRECTION_SWITCH = "reader_direction_switch"
     const val SPREAD_MODE_ROW = "reader_spread_mode"
     const val OFFSET_BUTTON = "reader_offset_button"
+    const val WIDE_SINGLE_SWITCH = "reader_wide_single_switch"
     const val SCRUBBER = "reader_scrubber"
     const val SCRUB_THUMBNAIL = "reader_scrub_thumbnail"
     const val TAP_LEFT = "reader_tap_left"

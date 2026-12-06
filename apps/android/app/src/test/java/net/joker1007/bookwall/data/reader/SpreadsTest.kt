@@ -38,6 +38,27 @@ class SpreadsTest {
     }
 
     @Test
+    fun `wide pages are never paired`() {
+        // Page 1 is wide, so page 0 stays alone and pairing resumes after it.
+        assertEquals(
+            listOf(listOf(0), listOf(1), listOf(2, 3), listOf(4)),
+            buildSpreads(pageCount = 5, spreadEnabled = true, offset = 0, widePages = setOf(1)),
+        )
+        assertEquals(
+            listOf(listOf(0, 1), listOf(2), listOf(3, 4)),
+            buildSpreads(pageCount = 5, spreadEnabled = true, offset = 0, widePages = setOf(2)),
+        )
+    }
+
+    @Test
+    fun `wide pages do not matter without spreads`() {
+        assertEquals(
+            listOf(listOf(0), listOf(1), listOf(2)),
+            buildSpreads(pageCount = 3, spreadEnabled = false, offset = 0, widePages = setOf(1)),
+        )
+    }
+
+    @Test
     fun `empty when no pages`() {
         assertEquals(emptyList<List<Int>>(), buildSpreads(0, spreadEnabled = true, offset = 0))
     }
