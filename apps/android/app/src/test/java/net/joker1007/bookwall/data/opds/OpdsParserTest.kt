@@ -52,6 +52,30 @@ class OpdsParserTest {
     }
 
     @Test
+    fun `parses the Bookwall favorites and collections capability links`() {
+        val feed = parse(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>Recent</title>
+              <id>urn:bookwall:recent</id>
+              <link rel="https://bookwall.joker1007.net/rel/favorites" href="/opds/favorites" type="application/json"/>
+              <link rel="https://bookwall.joker1007.net/rel/collections" href="/opds/collections"/>
+            </feed>
+            """.trimIndent(),
+        )
+        assertEquals("/opds/favorites", feed.favoritesHref)
+        assertEquals("/opds/collections", feed.collectionsHref)
+    }
+
+    @Test
+    fun `feed without the capability links offers no Bookwall actions`() {
+        val feed = parse(ACQUISITION_FEED)
+        assertNull(feed.favoritesHref)
+        assertNull(feed.collectionsHref)
+    }
+
+    @Test
     fun `feed without the capability link has a null progress-sync template`() {
         val feed = parse(ACQUISITION_FEED)
         assertNull(feed.progressSyncTemplate)

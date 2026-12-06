@@ -1,35 +1,52 @@
 package net.joker1007.bookwall.feature.catalog
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -41,6 +58,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -50,20 +69,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
 import coil3.compose.AsyncImage
 import net.joker1007.bookwall.data.db.CachedBookEntity
 import net.joker1007.bookwall.data.db.CachedBookStatus
@@ -88,55 +108,54 @@ fun CatalogScreen(
     val imageLoader by viewModel.imageLoader.collectAsState()
     var filterActive by remember { mutableStateOf(false) }
     var facetSheetOpen by remember { mutableStateOf(false) }
+    val selection by viewModel.selection.collectAsState()
+    val collectionPicker by viewModel.collectionPicker.collectAsState()
+    var confirmRemoveCache by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        viewModel.messages.collect { snackbarHostState.showSnackbar(it) }
+    }
+    BackHandler(enabled = selection != null, onBack = viewModel::clearSelection)
 
     Scaffold(
         modifier = Modifier.testTag(CatalogTags.ROOT),
         topBar = {
-            TopAppBar(
-                title = {
-                    if (filterActive) {
-                        FilterField(
-                            query = state.filterQuery,
-                            onQueryChange = viewModel::setFilter,
-                        )
-                    } else {
-                        Text(state.title.ifEmpty { "カタログ" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (filterActive) {
-                                filterActive = false
-                                viewModel.setFilter("")
-                            } else {
-                                onBack()
-                            }
-                        },
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = if (filterActive) "絞り込みを閉じる" else "戻る")
-                    }
-                },
-                actions = {
-                    val hasEntries = state.books.isNotEmpty() || state.navEntries.isNotEmpty()
-                    if ((hasEntries || state.filterQuery.isNotEmpty()) && !filterActive) {
-                        FilterAction { filterActive = true }
-                    }
-                    if (state.facets.isNotEmpty() && !filterActive) {
-                        FacetAction(active = state.hasActiveFacet) { facetSheetOpen = true }
-                    }
-                    if (hasEntries && !filterActive) {
-                        ViewModeAction(state.viewMode, viewModel::setViewMode)
-                        // Navigation feeds only have a title axis; books get all axes.
-                        SortAction(state.sort, state.sortDirection, state.books.isNotEmpty(), viewModel::setSort)
-                    }
-                    // Shown even when the feed failed to load, so cached books stay reachable offline.
-                    if (!filterActive) {
-                        OverflowAction(onOpenDownloads)
-                    }
-                },
-            )
+            val selected = selection
+            if (selected != null) {
+                SelectionTopBar(count = selected.size, onClose = viewModel::clearSelection, onSelectAll = viewModel::selectAll)
+            } else {
+                BrowseTopBar(
+                    state = state,
+                    viewModel = viewModel,
+                    filterActive = filterActive,
+                    onFilterActiveChange = { filterActive = it },
+                    onOpenFacets = { facetSheetOpen = true },
+                    onOpenDownloads = onOpenDownloads,
+                    onBack = onBack,
+                )
+            }
         },
+        bottomBar = {
+            val selected = selection
+            if (selected != null) {
+                val selectedBooks = state.books.filter { it.id in selected }
+                val cachedCount = selectedBooks.count { book -> book.numericId?.let { it in cacheStates } == true }
+                SelectionBottomBar(
+                    canDownload = selectedBooks.size > cachedCount,
+                    canRemoveCache = cachedCount > 0,
+                    canFavorite = state.canFavorite && selectedBooks.isNotEmpty(),
+                    canCollect = state.canCollect && selectedBooks.isNotEmpty(),
+                    showFavorite = state.canFavorite,
+                    showCollect = state.canCollect,
+                    onDownload = viewModel::downloadSelected,
+                    onFavorite = viewModel::favoriteSelected,
+                    onCollect = viewModel::openCollectionPicker,
+                    onRemoveCache = { confirmRemoveCache = true },
+                )
+            }
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
         Box(
             modifier = Modifier
@@ -164,7 +183,9 @@ fun CatalogScreen(
                     imageLoader = imageLoader,
                     resolve = viewModel::resolve,
                     onOpenFeed = { href -> viewModel.resolve(href)?.let(onOpenFeed) },
-                    onBookClick = viewModel::selectBook,
+                    selection = selection,
+                    onBookClick = if (selection != null) viewModel::toggleSelection else viewModel::selectBook,
+                    onBookLongClick = viewModel::startSelection,
                 )
             }
         }
@@ -192,6 +213,36 @@ fun CatalogScreen(
         }
     }
 
+    if (confirmRemoveCache && selection != null) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveCache = false },
+            title = { Text("キャッシュを削除") },
+            text = { Text("選択した書籍のダウンロード済みファイルを削除しますか?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.removeSelectedCache()
+                        confirmRemoveCache = false
+                    },
+                    modifier = Modifier.testTag(CatalogTags.SELECTION_REMOVE_CACHE_CONFIRM),
+                ) {
+                    Text("削除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveCache = false }) { Text("キャンセル") }
+            },
+        )
+    }
+
+    collectionPicker?.let { picker ->
+        CollectionPickerDialog(
+            state = picker,
+            onPick = viewModel::addSelectedToCollection,
+            onDismiss = viewModel::dismissCollectionPicker,
+        )
+    }
+
     if (facetSheetOpen) {
         ModalBottomSheet(onDismissRequest = { facetSheetOpen = false }) {
             FacetSheet(
@@ -210,6 +261,197 @@ fun CatalogScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BrowseTopBar(
+    state: CatalogUiState,
+    viewModel: CatalogViewModel,
+    filterActive: Boolean,
+    onFilterActiveChange: (Boolean) -> Unit,
+    onOpenFacets: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onBack: () -> Unit,
+) {
+    TopAppBar(
+        title = {
+            if (filterActive) {
+                FilterField(
+                    query = state.filterQuery,
+                    onQueryChange = viewModel::setFilter,
+                )
+            } else {
+                Text(state.title.ifEmpty { "カタログ" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        },
+        navigationIcon = {
+            IconButton(
+                onClick = {
+                    if (filterActive) {
+                        onFilterActiveChange(false)
+                        viewModel.setFilter("")
+                    } else {
+                        onBack()
+                    }
+                },
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = if (filterActive) "絞り込みを閉じる" else "戻る")
+            }
+        },
+        actions = {
+            val hasEntries = state.books.isNotEmpty() || state.navEntries.isNotEmpty()
+            if ((hasEntries || state.filterQuery.isNotEmpty()) && !filterActive) {
+                FilterAction { onFilterActiveChange(true) }
+            }
+            if (state.facets.isNotEmpty() && !filterActive) {
+                FacetAction(active = state.hasActiveFacet) { onOpenFacets() }
+            }
+            if (hasEntries && !filterActive) {
+                ViewModeAction(state.viewMode, viewModel::setViewMode)
+                // Navigation feeds only have a title axis; books get all axes.
+                SortAction(state.sort, state.sortDirection, state.books.isNotEmpty(), viewModel::setSort)
+            }
+            // Shown even when the feed failed to load, so cached books stay reachable offline.
+            if (!filterActive) {
+                OverflowAction(onOpenDownloads)
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SelectionTopBar(count: Int, onClose: () -> Unit, onSelectAll: () -> Unit) {
+    TopAppBar(
+        title = { Text("$count 件選択", modifier = Modifier.testTag(CatalogTags.SELECTION_COUNT)) },
+        navigationIcon = {
+            IconButton(onClick = onClose) {
+                Icon(Icons.Default.Close, contentDescription = "選択を解除")
+            }
+        },
+        actions = {
+            IconButton(onClick = onSelectAll, modifier = Modifier.testTag(CatalogTags.SELECT_ALL_BUTTON)) {
+                Icon(Icons.Default.SelectAll, contentDescription = "すべて選択")
+            }
+        },
+    )
+}
+
+@Composable
+private fun SelectionBottomBar(
+    canDownload: Boolean,
+    canRemoveCache: Boolean,
+    canFavorite: Boolean,
+    canCollect: Boolean,
+    showFavorite: Boolean,
+    showCollect: Boolean,
+    onDownload: () -> Unit,
+    onFavorite: () -> Unit,
+    onCollect: () -> Unit,
+    onRemoveCache: () -> Unit,
+) {
+    BottomAppBar {
+        SelectionAction(Icons.Default.Download, "ダウンロード", canDownload, CatalogTags.SELECTION_DOWNLOAD, onDownload)
+        if (showFavorite) {
+            SelectionAction(Icons.Default.Favorite, "お気に入り", canFavorite, CatalogTags.SELECTION_FAVORITE, onFavorite)
+        }
+        if (showCollect) {
+            SelectionAction(Icons.Default.LibraryAdd, "コレクション", canCollect, CatalogTags.SELECTION_COLLECT, onCollect)
+        }
+        SelectionAction(Icons.Default.Delete, "キャッシュ削除", canRemoveCache, CatalogTags.SELECTION_REMOVE_CACHE, onRemoveCache)
+    }
+}
+
+@Composable
+private fun RowScope.SelectionAction(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    val color = if (enabled) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    }
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 8.dp)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = null, tint = color)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = color, maxLines = 1)
+    }
+}
+
+@Composable
+private fun CollectionPickerDialog(
+    state: CollectionPickerState,
+    onPick: (BookCollection) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("コレクションに追加") },
+        text = {
+            when (state) {
+                CollectionPickerState.Loading -> CircularProgressIndicator()
+                CollectionPickerState.Failed -> Text("コレクションを取得できませんでした")
+                is CollectionPickerState.Loaded -> if (state.collections.isEmpty()) {
+                    Text("コレクションがありません。Bookwall の Web 画面で作成してください。")
+                } else {
+                    LazyColumn(modifier = Modifier.testTag(CatalogTags.COLLECTION_PICKER)) {
+                        items(state.collections, key = { it.url }) { collection ->
+                            Text(
+                                collection.title,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onPick(collection) }
+                                    .padding(vertical = 12.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } },
+    )
+}
+
+/** In selection mode ([selected] non-null) the cell toggles; otherwise it opens and long-press selects. */
+private fun Modifier.bookInteraction(selected: Boolean?, onClick: () -> Unit, onLongClick: () -> Unit): Modifier =
+    if (selected != null) {
+        toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
+    } else {
+        combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    }
+
+@Composable
+private fun BoxScope.SelectionOverlay(selected: Boolean?) {
+    if (selected == null) return
+    if (selected) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+        )
+    }
+    Icon(
+        if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+        contentDescription = null,
+        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(4.dp)
+            .background(MaterialTheme.colorScheme.surface, CircleShape),
+    )
+}
+
 @Composable
 private fun CatalogContent(
     state: CatalogUiState,
@@ -217,7 +459,9 @@ private fun CatalogContent(
     imageLoader: coil3.ImageLoader?,
     resolve: (String?) -> String?,
     onOpenFeed: (String) -> Unit,
+    selection: Set<String>?,
     onBookClick: (OpdsEntry.Book) -> Unit,
+    onBookLongClick: (OpdsEntry.Book) -> Unit,
 ) {
     val columns = if (state.viewMode == ViewMode.GRID) GridCells.Adaptive(120.dp) else GridCells.Fixed(1)
     LazyVerticalGrid(
@@ -238,10 +482,11 @@ private fun CatalogContent(
         }
         items(state.books, key = { it.id }) { book ->
             val cache = book.numericId?.let { cacheStates[it] }
+            val selected = selection?.contains(book.id)
             if (state.viewMode == ViewMode.GRID) {
-                BookGridCell(book, cache, imageLoader, resolve, onBookClick)
+                BookGridCell(book, cache, imageLoader, resolve, selected, onBookClick, onBookLongClick)
             } else {
-                BookListRow(book, cache, imageLoader, resolve, onBookClick)
+                BookListRow(book, cache, imageLoader, resolve, selected, onBookClick, onBookLongClick)
             }
         }
     }
@@ -253,9 +498,11 @@ private fun BookGridCell(
     cache: CachedBookEntity?,
     imageLoader: coil3.ImageLoader?,
     resolve: (String?) -> String?,
+    selected: Boolean?,
     onClick: (OpdsEntry.Book) -> Unit,
+    onLongClick: (OpdsEntry.Book) -> Unit,
 ) {
-    Column(modifier = Modifier.clickable { onClick(book) }) {
+    Column(modifier = Modifier.bookInteraction(selected, { onClick(book) }, { onLongClick(book) })) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -267,6 +514,7 @@ private fun BookGridCell(
                 modifier = Modifier.fillMaxSize(),
             )
             CacheBadge(cache, modifier = Modifier.align(Alignment.TopEnd))
+            SelectionOverlay(selected)
         }
         Text(
             text = book.title,
@@ -284,12 +532,14 @@ private fun BookListRow(
     cache: CachedBookEntity?,
     imageLoader: coil3.ImageLoader?,
     resolve: (String?) -> String?,
+    selected: Boolean?,
     onClick: (OpdsEntry.Book) -> Unit,
+    onLongClick: (OpdsEntry.Book) -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick(book) },
+            .bookInteraction(selected, { onClick(book) }, { onLongClick(book) }),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(modifier = Modifier.size(width = 60.dp, height = 86.dp)) {
@@ -299,6 +549,7 @@ private fun BookListRow(
                 modifier = Modifier.fillMaxSize(),
             )
             CacheBadge(cache, modifier = Modifier.align(Alignment.TopEnd))
+            SelectionOverlay(selected)
         }
         Column(modifier = Modifier.padding(vertical = 4.dp)) {
             Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -665,4 +916,12 @@ object CatalogTags {
     const val CACHE_BADGE = "catalog_cache_badge"
     const val OVERFLOW_BUTTON = "catalog_overflow_button"
     const val DOWNLOADS_MENU_ITEM = "catalog_downloads_menu_item"
+    const val SELECTION_COUNT = "catalog_selection_count"
+    const val SELECT_ALL_BUTTON = "catalog_select_all_button"
+    const val SELECTION_DOWNLOAD = "catalog_selection_download"
+    const val SELECTION_FAVORITE = "catalog_selection_favorite"
+    const val SELECTION_COLLECT = "catalog_selection_collect"
+    const val SELECTION_REMOVE_CACHE = "catalog_selection_remove_cache"
+    const val SELECTION_REMOVE_CACHE_CONFIRM = "catalog_selection_remove_cache_confirm"
+    const val COLLECTION_PICKER = "catalog_collection_picker"
 }

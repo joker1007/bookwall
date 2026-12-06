@@ -14,6 +14,7 @@ import net.joker1007.bookwall.data.epub.EpubProgressRepository
 import net.joker1007.bookwall.data.opds.FeedParser
 import net.joker1007.bookwall.data.opds.OpdsFeed
 import net.joker1007.bookwall.data.opds.OpdsParser
+import net.joker1007.bookwall.data.opds.BookActionsRepository
 import net.joker1007.bookwall.data.opds.OpdsRepository
 import net.joker1007.bookwall.data.server.OpdsServer
 import net.joker1007.bookwall.data.server.ServerRepositoryImpl
@@ -74,7 +75,9 @@ class CatalogViewModelTest {
         return CatalogViewModel(
             serverRepo, opdsRepo, { null },
             FakeReaderStateRepository(), epubProgressRepo,
-            FakeBookCacheRepository(), handle,
+            FakeBookCacheRepository(),
+            BookActionsRepository(OkHttpClientFactory(OkHttpClient()), mainDispatcherRule.dispatcher),
+            handle,
         )
     }
 

@@ -75,6 +75,8 @@ Rails.application.routes.draw do
     get "/tags/:tag_id", to: "feeds#tag_show", as: :tag
     get "/collections", to: "feeds#collections_index", as: :collections_index
     get "/collections/:collection_id", to: "feeds#collection_show", as: :collection
+    post "/favorites", to: "favorites#create"
+    post "/collections/:collection_id/books", to: "collection_books#create"
     # Include the format extension in the URL so OPDS readers that infer MIME
     # from the path (rather than the link's @type attribute) recognize the
     # downloaded book as EPUB/CBZ/PDF.

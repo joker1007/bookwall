@@ -16,6 +16,11 @@ module Opds
     # Bookwall-specific capability advertised on the root feed so first-party
     # clients can detect a Bookwall server and learn the progress-sync endpoint.
     PROGRESS_SYNC_REL = "https://bookwall.joker1007.net/rel/progress-sync"
+    # Advertised on acquisition feeds. Favorites: POST {book_ids: [...]} to the href.
+    # Collections: the href is the collections navigation feed; POST {book_ids: [...]}
+    # to "<collection entry href>/books".
+    FAVORITES_REL = "https://bookwall.joker1007.net/rel/favorites"
+    COLLECTIONS_REL = "https://bookwall.joker1007.net/rel/collections"
 
     # Rails path helpers percent-encode `{`/`}`, so route through a URL-safe
     # sentinel and swap it back to keep the literal "{pageNumber}" PSE token.
@@ -67,6 +72,8 @@ module Opds
         xml.id_ id
         xml.updated Time.current.iso8601
         xml.link(rel: "self", href: self_url, type: Opds::ACQUISITION_MIME)
+        xml.link(rel: FAVORITES_REL, href: helpers.opds_favorites_path, type: "application/json")
+        xml.link(rel: COLLECTIONS_REL, href: helpers.opds_collections_index_path, type: Opds::NAVIGATION_MIME)
 
         facets.each { |facet| facet_link(xml, facet) }
 
