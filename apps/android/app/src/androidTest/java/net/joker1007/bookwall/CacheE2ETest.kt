@@ -14,8 +14,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import net.joker1007.bookwall.data.cache.AndroidCacheDownloadNotifier
 import net.joker1007.bookwall.feature.catalog.BookDetailTags
+import net.joker1007.bookwall.feature.downloads.DownloadsTags
 import net.joker1007.bookwall.feature.reader.ReaderTags
 import net.joker1007.bookwall.feature.servers.ServersScreenTags
+import net.joker1007.bookwall.robot.onCatalogScreen
 import net.joker1007.bookwall.robot.onServersScreen
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.RecordedRequest
@@ -97,6 +99,17 @@ class CacheE2ETest : OpdsE2eTest() {
 
         // The cached CBZ opens in the image reader fully offline.
         waitForTag(ReaderTags.PAGER)
+    }
+
+    @Test
+    fun opensDownloadsScreenFromTheCatalogMenu() {
+        openCatalog(SERVER_NAME, awaitEntry = BOOK_TITLE)
+
+        composeRule.onCatalogScreen { openDownloads() }
+        waitForTag(DownloadsTags.ROOT)
+
+        Espresso.pressBack()
+        composeRule.onCatalogScreen { assertDisplayed() }
     }
 
     @Test

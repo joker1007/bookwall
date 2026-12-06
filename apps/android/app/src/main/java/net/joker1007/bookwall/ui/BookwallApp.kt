@@ -111,6 +111,7 @@ fun BookwallApp(launcher: BookLauncherViewModel = hiltViewModel()) {
             CatalogScreen(
                 onOpenFeed = { feedUrl -> navController.navigate(Destinations.catalog(serverId, feedUrl)) },
                 onOpenBook = { book -> launcher.open(serverId, book) },
+                onOpenDownloads = { navController.navigate(Destinations.DOWNLOADS) },
                 onBack = { navController.popBackStack() },
             )
         }

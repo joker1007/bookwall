@@ -52,6 +52,11 @@ class CatalogRobot(composeRule: ComposeTestRule) : ComposeRobot(composeRule) {
         composeRule.onNode(hasText(title) and hasAnyAncestor(hasTestTag(CatalogTags.FACET_SHEET))).performClick()
     }
 
+    fun openDownloads() = apply {
+        composeRule.onNodeWithTag(CatalogTags.OVERFLOW_BUTTON).performClick()
+        composeRule.onNodeWithTag(CatalogTags.DOWNLOADS_MENU_ITEM).performClick()
+    }
+
     fun clearFacets() = apply {
         composeRule.onNodeWithTag(CatalogTags.FACET_CLEAR).performClick()
     }
