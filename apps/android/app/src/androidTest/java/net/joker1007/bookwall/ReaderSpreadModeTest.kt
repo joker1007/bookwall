@@ -1,7 +1,9 @@
 package net.joker1007.bookwall
 
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -60,6 +62,7 @@ class ReaderSpreadModeTest {
 
     @After
     fun tearDown() {
+        setOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)
         setOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
         cleanState()
         server.shutdown()
@@ -115,9 +118,35 @@ class ReaderSpreadModeTest {
         }
     }
 
+    /**
+     * Rotating relaunches MainActivity asynchronously. waitForIdle() must not run
+     * until the new instance is up: it waits for a frame on the current root view,
+     * and if that is the outgoing activity the frame never comes and it hangs.
+     */
     private fun setOrientation(orientation: Int) {
+        val before = currentActivity()
         composeRule.activityRule.scenario.onActivity { it.requestedOrientation = orientation }
+        val expected = when (orientation) {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE -> Configuration.ORIENTATION_LANDSCAPE
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT -> Configuration.ORIENTATION_PORTRAIT
+            else -> null
+        }
+        if (expected != null && before.resources.configuration.orientation != expected) {
+            val deadline = SystemClock.uptimeMillis() + TIMEOUT
+            while (true) {
+                val current = currentActivity()
+                if (current !== before && current.resources.configuration.orientation == expected) break
+                check(SystemClock.uptimeMillis() < deadline) { "Activity was not relaunched in orientation $expected" }
+                SystemClock.sleep(50)
+            }
+        }
         composeRule.waitForIdle()
+    }
+
+    private fun currentActivity(): MainActivity {
+        lateinit var activity: MainActivity
+        composeRule.activityRule.scenario.onActivity { activity = it }
+        return activity
     }
 
     private fun cleanState() {
