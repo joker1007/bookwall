@@ -1,6 +1,11 @@
 package net.joker1007.bookwall
 
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -10,6 +15,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import net.joker1007.bookwall.data.cache.AndroidCacheDownloadNotifier
 import net.joker1007.bookwall.feature.catalog.BookDetailTags
 import net.joker1007.bookwall.feature.reader.ReaderTags
 import net.joker1007.bookwall.feature.servers.ServersScreenTags
@@ -22,6 +29,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.After
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -41,6 +49,8 @@ class CacheE2ETest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     private lateinit var server: MockWebServer
+
+    private val context: Context get() = composeRule.activity.applicationContext
 
     @Before
     fun setUp() {
@@ -62,6 +72,8 @@ class CacheE2ETest {
 
     @After
     fun tearDown() {
+        restoreWifi()
+        context.getSystemService(NotificationManager::class.java).cancelAll()
         cleanState()
         server.shutdown()
     }
@@ -146,6 +158,51 @@ class CacheE2ETest {
         }
     }
 
+    @Test
+    fun cancelsDownloadOnMeteredNetworkAndNotifies() {
+        openCatalog()
+        useMeteredNetwork()
+
+        composeRule.onNodeWithText(BOOK_TITLE).performClick()
+        composeRule.waitUntil(TIMEOUT) {
+            composeRule.onAllNodesWithTag(BookDetailTags.DOWNLOAD_BUTTON).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag(BookDetailTags.DOWNLOAD_BUTTON).performClick()
+
+        composeRule.waitUntil(DOWNLOAD_TIMEOUT) { cancelNotificationText() != null }
+        assertTrue(cancelNotificationText()!!.contains("「$BOOK_TITLE」"))
+        // The book is no longer queued, so the detail sheet offers the download again.
+        composeRule.waitUntil(TIMEOUT) {
+            composeRule.onAllNodesWithTag(BookDetailTags.DOWNLOAD_BUTTON).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun useMeteredNetwork() {
+        shell("svc wifi disable")
+        composeRule.waitUntil(NETWORK_TIMEOUT) { activeNetworkUnmetered() == false }
+    }
+
+    /** Later tests download over Wi-Fi, so wait until it is back as the active network. */
+    private fun restoreWifi() {
+        shell("svc wifi enable")
+        composeRule.waitUntil(NETWORK_TIMEOUT) { activeNetworkUnmetered() == true }
+    }
+
+    private fun activeNetworkUnmetered(): Boolean? {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val caps = connectivity.getNetworkCapabilities(connectivity.activeNetwork) ?: return null
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    private fun cancelNotificationText(): String? =
+        context.getSystemService(NotificationManager::class.java).activeNotifications
+            .firstOrNull { it.id == AndroidCacheDownloadNotifier.NOTIFICATION_ID }
+            ?.notification?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+
+    private fun shell(command: String) {
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command).close()
+    }
+
     private fun openCatalog() {
         val baseUrl = server.url("/opds").toString()
         composeRule.onServersScreen { clickAdd() }
@@ -180,6 +237,7 @@ class CacheE2ETest {
         const val BOOK_TITLE = "Cache Book"
         const val TIMEOUT = 5_000L
         const val DOWNLOAD_TIMEOUT = 30_000L
+        const val NETWORK_TIMEOUT = 20_000L
         const val MAX_SERVERS = 20
 
         fun pngBytes(): ByteArray {

@@ -23,6 +23,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -40,6 +41,9 @@ class BookCacheDrainerTest {
     private lateinit var server: MockWebServer
     private val bookBytes = ByteArray(200 * 1024) { it.toByte() }
     private val requests = mutableListOf<RecordedRequest>()
+    private val cacheSettings = MutableStateFlow(CacheSettings(wifiOnly = false, maxCacheBytes = 0))
+    @Volatile private var metered = false
+    private val notified = mutableListOf<List<String>>()
 
     private val opdsServer = OpdsServer(id = 1L, name = "Test", baseUrl = "http://localhost/")
 
@@ -67,7 +71,7 @@ class BookCacheDrainerTest {
             override suspend fun delete(id: Long) = Unit
         }
         val settings = object : CacheSettingsRepository {
-            override val settings: Flow<CacheSettings> = MutableStateFlow(CacheSettings(maxCacheBytes = 0))
+            override val settings: Flow<CacheSettings> = cacheSettings
 
             override suspend fun setWifiOnly(value: Boolean) = Unit
 
@@ -75,11 +79,7 @@ class BookCacheDrainerTest {
 
             override suspend fun setMaxCacheBytes(value: Long) = Unit
         }
-        val scheduler = object : CacheDownloadScheduler {
-            override fun schedule(wifiOnly: Boolean) = Unit
-
-            override fun reschedule(wifiOnly: Boolean) = Unit
-        }
+        val scheduler = CacheDownloadScheduler {}
         val repository = BookCacheRepositoryImpl(
             dao = dao,
             fileStore = fileStore,
@@ -94,6 +94,9 @@ class BookCacheDrainerTest {
             serverRepository = serverRepository,
             clientFactory = OkHttpClientFactory(OkHttpClient()),
             repository = Provider { repository },
+            settingsRepository = settings,
+            meteredNetwork = { metered },
+            notifier = { titles -> notified += titles },
             clock = { System.currentTimeMillis() },
         )
     }
@@ -144,6 +147,64 @@ class BookCacheDrainerTest {
     }
 
     private fun cachedBytes(row: CachedBookEntity): ByteArray = fileStore.fileFor(row.fileName).readBytes()
+
+    @Test
+    fun `cancels every queued download on a metered network when Wi-Fi only`() = runTest {
+        cacheSettings.value = cacheSettings.value.copy(wifiOnly = true)
+        metered = true
+        dao.upsert(pendingRow(1L))
+        dao.upsert(pendingRow(2L))
+        val part = fileStore.partFileFor(pendingRow(1L).fileName).apply { writeBytes(ByteArray(10)) }
+
+        drainer().drain()
+
+        assertTrue(dao.all().isEmpty())
+        assertFalse(part.exists())
+        assertEquals(listOf(listOf("Book 1", "Book 2")), notified)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun `downloads on a metered network when Wi-Fi only is off`() = runTest {
+        metered = true
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(bookBytes)))
+        dao.upsert(pendingRow())
+
+        drainer().drain()
+
+        assertEquals(CachedBookStatus.COMPLETED, dao.find(1L, 1L)!!.status)
+        assertTrue(notified.isEmpty())
+    }
+
+    @Test
+    fun `cancels a running download when the network becomes metered`() = runTest {
+        cacheSettings.value = cacheSettings.value.copy(wifiOnly = true)
+        val large = ByteArray(3 * 1024 * 1024)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                metered = true
+                return MockResponse().setResponseCode(200).setBody(Buffer().write(large))
+            }
+        }
+        dao.upsert(pendingRow())
+
+        drainer().drain()
+
+        assertNull(dao.find(1L, 1L))
+        assertFalse(fileStore.partFileFor(pendingRow().fileName).exists())
+        assertFalse(fileStore.fileFor(pendingRow().fileName).exists())
+        assertEquals(listOf(listOf("Book 1")), notified)
+    }
+
+    @Test
+    fun `does not notify when nothing is queued`() = runTest {
+        cacheSettings.value = cacheSettings.value.copy(wifiOnly = true)
+        metered = true
+
+        drainer().drain()
+
+        assertTrue(notified.isEmpty())
+    }
 
     @Test
     fun `resumes an interrupted download with Range and If-Range`() = runTest {
