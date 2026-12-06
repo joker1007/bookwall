@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -75,6 +76,7 @@ import net.joker1007.bookwall.data.opds.numericId
 fun CatalogScreen(
     onOpenFeed: (feedUrl: String) -> Unit,
     onOpenBook: (OpdsEntry.Book) -> Unit,
+    onOpenDownloads: () -> Unit,
     onBack: () -> Unit,
     viewModel: CatalogViewModel = hiltViewModel(),
 ) {
@@ -127,6 +129,10 @@ fun CatalogScreen(
                         ViewModeAction(state.viewMode, viewModel::setViewMode)
                         // Navigation feeds only have a title axis; books get all axes.
                         SortAction(state.sort, state.sortDirection, state.books.isNotEmpty(), viewModel::setSort)
+                    }
+                    // Shown even when the feed failed to load, so cached books stay reachable offline.
+                    if (!filterActive) {
+                        OverflowAction(onOpenDownloads)
                     }
                 },
             )
@@ -615,6 +621,22 @@ private fun SortAction(
 }
 
 @Composable
+private fun OverflowAction(onOpenDownloads: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    IconButton(onClick = { expanded = true }, modifier = Modifier.testTag(CatalogTags.OVERFLOW_BUTTON)) {
+        Icon(Icons.Default.MoreVert, contentDescription = "その他")
+    }
+    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        DropdownMenuItem(
+            text = { Text("ダウンロード済み") },
+            leadingIcon = { Icon(Icons.Default.DownloadDone, contentDescription = null) },
+            onClick = { expanded = false; onOpenDownloads() },
+            modifier = Modifier.testTag(CatalogTags.DOWNLOADS_MENU_ITEM),
+        )
+    }
+}
+
+@Composable
 private fun ErrorState(message: String, onRetry: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -641,4 +663,6 @@ object CatalogTags {
     const val FACET_SHEET = "catalog_facet_sheet"
     const val FACET_CLEAR = "catalog_facet_clear"
     const val CACHE_BADGE = "catalog_cache_badge"
+    const val OVERFLOW_BUTTON = "catalog_overflow_button"
+    const val DOWNLOADS_MENU_ITEM = "catalog_downloads_menu_item"
 }
