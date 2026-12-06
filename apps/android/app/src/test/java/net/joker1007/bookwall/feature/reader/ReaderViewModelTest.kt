@@ -20,6 +20,7 @@ import net.joker1007.bookwall.data.opds.OpdsRepository
 import net.joker1007.bookwall.data.opds.numericId
 import net.joker1007.bookwall.data.reader.BookOpenCoordinator
 import net.joker1007.bookwall.data.reader.NextInSeriesResolver
+import net.joker1007.bookwall.data.reader.FitMode
 import net.joker1007.bookwall.data.reader.ReaderState
 import net.joker1007.bookwall.data.reader.ReadingDirection
 import net.joker1007.bookwall.data.reader.SpreadMode
@@ -130,6 +131,19 @@ class ReaderViewModelTest {
 
         assertEquals(5, vm.state.value.currentPage)
         assertEquals(ReadingDirection.LTR, vm.state.value.direction)
+    }
+
+    @Test
+    fun `fit mode is restored and saved per book`() = runTest {
+        readerRepo.preset = ReaderState(fitMode = FitMode.HEIGHT)
+        val vm = viewModel()
+        advanceUntilIdle()
+        assertEquals(FitMode.HEIGHT, vm.state.value.fitMode)
+
+        vm.setFitMode(FitMode.HALF)
+        advanceUntilIdle()
+
+        assertEquals(FitMode.HALF, readerRepo.saved.values.single().fitMode)
     }
 
     @Test

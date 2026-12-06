@@ -7,4 +7,5 @@ data class ReaderState(
     val currentPage: Int = 0,
     val direction: ReadingDirection = ReadingDirection.RTL,
     val spreadMode: SpreadMode = SpreadMode.OFF,
+    val fitMode: FitMode = FitMode.WIDTH,
 )

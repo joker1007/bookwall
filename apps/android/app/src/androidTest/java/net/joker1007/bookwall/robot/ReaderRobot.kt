@@ -10,11 +10,15 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import net.joker1007.bookwall.data.reader.FitMode
 import net.joker1007.bookwall.data.reader.SpreadMode
+import net.joker1007.bookwall.feature.reader.ReaderPanBiasKey
 import net.joker1007.bookwall.feature.reader.ReaderTags
 import net.joker1007.bookwall.feature.reader.ReaderZoomScaleKey
 import net.joker1007.bookwall.feature.reader.thumbnailLabel
@@ -86,6 +90,46 @@ class ReaderRobot(composeRule: ComposeTestRule) : ComposeRobot(composeRule) {
 
     fun selectSpreadMode(mode: SpreadMode) = apply {
         composeRule.onNodeWithTag(ReaderTags.spreadModeTag(mode)).performClick()
+    }
+
+    fun selectFitMode(mode: FitMode) = apply {
+        composeRule.onNodeWithTag(ReaderTags.fitModeTag(mode)).performScrollTo().performClick()
+    }
+
+    /** Waits until the given half of [page] is the one on screen. */
+    fun assertHalfShown(page: Int, right: Boolean) = apply {
+        composeRule.waitUntil(ZOOM_TIMEOUT) {
+            composeRule.onAllNodesWithTag(ReaderTags.halfTag(page, right)).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag(ReaderTags.halfTag(page, right)).assertIsDisplayed()
+    }
+
+    fun assertNoHalfPages(page: Int) = apply {
+        composeRule.waitUntil(ZOOM_TIMEOUT) {
+            listOf(true, false).all { right ->
+                composeRule.onAllNodesWithTag(ReaderTags.halfTag(page, right)).fetchSemanticsNodes().isEmpty()
+            }
+        }
+    }
+
+    /** Drags one finger to the right, which reveals what lies left of the view. */
+    fun dragRight() = apply {
+        composeRule.onNodeWithTag(ReaderTags.PAGER).performTouchInput { swipeRight() }
+    }
+
+    fun assertHeightFitShown(page: Int) = apply {
+        composeRule.waitUntil(ZOOM_TIMEOUT) {
+            composeRule.onAllNodesWithTag(ReaderTags.heightFitTag(page)).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag(ReaderTags.heightFitTag(page)).assertIsDisplayed()
+    }
+
+    /** -1 is the page's left edge, 1 its right edge. */
+    fun awaitPanBias(page: Int, condition: (Float) -> Boolean) = apply {
+        composeRule.waitUntil(ZOOM_TIMEOUT) {
+            val node = composeRule.onAllNodesWithTag(ReaderTags.heightFitTag(page)).fetchSemanticsNodes().firstOrNull()
+            node != null && node.config.contains(ReaderPanBiasKey) && condition(node.config[ReaderPanBiasKey])
+        }
     }
 
     /** The offset button is only offered while pages are actually paired. */

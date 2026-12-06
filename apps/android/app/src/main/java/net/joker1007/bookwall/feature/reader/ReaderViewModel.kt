@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import net.joker1007.bookwall.data.opds.OpdsEntry
 import net.joker1007.bookwall.data.reader.BookOpenCoordinator
+import net.joker1007.bookwall.data.reader.FitMode
 import net.joker1007.bookwall.data.reader.OpdsPageSource
 import net.joker1007.bookwall.data.reader.PageSource
 import net.joker1007.bookwall.data.reader.local.ClosablePageSource
@@ -47,6 +48,7 @@ data class ReaderUiState(
     val currentPage: Int = 0,
     val direction: ReadingDirection = ReadingDirection.RTL,
     val spreadMode: SpreadMode = SpreadMode.OFF,
+    val fitMode: FitMode = FitMode.WIDTH,
     /** Shifts spread pairing by one page to realign mismatched spreads (0 or 1). */
     val pageOffset: Int = 0,
     val menuVisible: Boolean = false,
@@ -126,6 +128,7 @@ class ReaderViewModel @Inject constructor(
                     currentPage = clampPage(saved?.currentPage ?: initialPage),
                     direction = saved?.direction ?: it.direction,
                     spreadMode = saved?.spreadMode ?: it.spreadMode,
+                    fitMode = saved?.fitMode ?: it.fitMode,
                 )
             }
             // Resolve the next volume off the critical path: it needs a network
@@ -215,6 +218,12 @@ class ReaderViewModel @Inject constructor(
         persist()
     }
 
+    fun setFitMode(mode: FitMode) {
+        if (mode == _state.value.fitMode) return
+        _state.update { it.copy(fitMode = mode) }
+        persist()
+    }
+
     /** Shifts spread pairing by one page (transient; not persisted). */
     fun nudgeOffset() = _state.update { it.copy(pageOffset = (it.pageOffset + 1) % 2) }
 
@@ -249,7 +258,12 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch {
             readerStateRepository.save(
                 serverId, bookId,
-                ReaderState(currentPage = s.currentPage, direction = s.direction, spreadMode = s.spreadMode),
+                ReaderState(
+                    currentPage = s.currentPage,
+                    direction = s.direction,
+                    spreadMode = s.spreadMode,
+                    fitMode = s.fitMode,
+                ),
             )
         }
     }

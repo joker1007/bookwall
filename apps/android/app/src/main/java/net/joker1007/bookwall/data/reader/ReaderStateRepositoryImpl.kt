@@ -16,6 +16,7 @@ class ReaderStateRepositoryImpl @Inject constructor(
                 direction = runCatching { ReadingDirection.valueOf(e.direction) }
                     .getOrDefault(ReadingDirection.RTL),
                 spreadMode = SpreadMode.fromStorage(e.spreadMode),
+                fitMode = FitMode.fromStorage(e.fitMode),
             )
         }
 
@@ -27,6 +28,7 @@ class ReaderStateRepositoryImpl @Inject constructor(
                 currentPage = state.currentPage,
                 direction = state.direction.name,
                 spreadMode = state.spreadMode.name,
+                fitMode = state.fitMode.name,
                 updatedAt = clock(),
                 dirty = true,
             ),

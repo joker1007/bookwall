@@ -59,4 +59,26 @@ class TapActionTest {
         assertNull(tapTargetPage(TapAction.TOGGLE_MENU, singleSlots, currentPage = 3))
         assertNull(tapTargetPage(TapAction.NONE, singleSlots, currentPage = 3))
     }
+
+    @Test
+    fun `half mode steps one half at a time`() {
+        assertEquals(1, halfTapTargetSlot(TapAction.NEXT, currentSlot = 0, slotCount = 6))
+        assertEquals(2, halfTapTargetSlot(TapAction.NEXT, currentSlot = 1, slotCount = 6))
+        assertEquals(1, halfTapTargetSlot(TapAction.PREVIOUS, currentSlot = 2, slotCount = 6))
+    }
+
+    @Test
+    fun `half mode single and continuous actions step whole pages`() {
+        assertEquals(2, halfTapTargetSlot(TapAction.NEXT_SINGLE, currentSlot = 1, slotCount = 6))
+        assertEquals(0, halfTapTargetSlot(TapAction.PREVIOUS_SINGLE, currentSlot = 3, slotCount = 6))
+        assertEquals(4, halfTapTargetSlot(TapAction.NEXT_CONTINUOUS, currentSlot = 1, slotCount = 20, continuousStep = 2))
+    }
+
+    @Test
+    fun `half mode clamps to the first and last half`() {
+        assertEquals(0, halfTapTargetSlot(TapAction.PREVIOUS, currentSlot = 0, slotCount = 6))
+        assertEquals(5, halfTapTargetSlot(TapAction.NEXT, currentSlot = 5, slotCount = 6))
+        assertEquals(5, halfTapTargetSlot(TapAction.NEXT_CONTINUOUS, currentSlot = 2, slotCount = 6))
+        assertNull(halfTapTargetSlot(TapAction.TOGGLE_MENU, currentSlot = 2, slotCount = 6))
+    }
 }

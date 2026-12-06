@@ -27,6 +27,13 @@ fun buildSpreads(pageCount: Int, spreadEnabled: Boolean, offset: Int): List<List
     return slots
 }
 
+/**
+ * Slots for [FitMode.HALF]: every page takes two consecutive slots, the half
+ * read first and then the other one.
+ */
+fun buildHalfSlots(pageCount: Int): List<List<Int>> =
+    (0 until pageCount.coerceAtLeast(0)).flatMap { page -> listOf(listOf(page), listOf(page)) }
+
 /** Index of the slot that contains [page], or 0 if not found. */
 fun slotIndexForPage(slots: List<List<Int>>, page: Int): Int =
     slots.indexOfFirst { page in it }.coerceAtLeast(0)

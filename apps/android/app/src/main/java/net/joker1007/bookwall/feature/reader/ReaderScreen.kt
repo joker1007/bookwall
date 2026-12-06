@@ -96,6 +96,21 @@ import net.joker1007.bookwall.data.reader.isForward
 import net.joker1007.bookwall.data.reader.slotIndexForPage
 import net.joker1007.bookwall.data.reader.tapTargetPage
 import net.joker1007.bookwall.ui.NextBookDialog
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
+import net.joker1007.bookwall.data.reader.FitMode
+import net.joker1007.bookwall.data.reader.buildHalfSlots
+import net.joker1007.bookwall.data.reader.halfTapTargetSlot
 
 private const val ZOOM_EPS = 0.01f
 private const val MAX_ZOOM_SCALE = 4f
@@ -103,6 +118,10 @@ private const val MAX_ZOOM_SCALE = 4f
 /** Exposes the current page's zoom factor to tests via semantics. */
 val ReaderZoomScaleKey = SemanticsPropertyKey<Float>("ReaderZoomScale")
 private var SemanticsPropertyReceiver.readerZoomScale by ReaderZoomScaleKey
+
+/** Exposes a height-fitted page's horizontal position (-1 = left edge, 1 = right edge) to tests. */
+val ReaderPanBiasKey = SemanticsPropertyKey<Float>("ReaderPanBias")
+private var SemanticsPropertyReceiver.readerPanBias by ReaderPanBiasKey
 
 /**
  * Pinch-zoom state for the image reader. Held once at the [ReaderScreen] level
@@ -178,11 +197,18 @@ fun ReaderScreen(
             )
             else -> {
                 val spreadEnabled = state.spreadMode.isEnabled(landscape = isLandscape)
-                val slots = remember(state.pageCount, spreadEnabled, state.pageOffset) {
-                    buildSpreads(state.pageCount, spreadEnabled, state.pageOffset)
+                val fitMode = state.fitMode.effective(spreadEnabled)
+                val halfEnabled = fitMode == FitMode.HALF
+                val slots = remember(state.pageCount, spreadEnabled, state.pageOffset, halfEnabled) {
+                    if (halfEnabled) {
+                        buildHalfSlots(state.pageCount)
+                    } else {
+                        buildSpreads(state.pageCount, spreadEnabled, state.pageOffset)
+                    }
                 }
 
-                key(spreadEnabled, state.pageOffset) {
+                key(spreadEnabled, state.pageOffset, halfEnabled) {
+                    val scope = rememberCoroutineScope()
                     val pagerState = rememberPagerState(
                         initialPage = slotIndexForPage(slots, state.currentPage),
                         pageCount = { slots.size },
@@ -193,10 +219,11 @@ fun ReaderScreen(
                     val zoomed by remember { derivedStateOf { zoom.isZoomed } }
 
                     LaunchedEffect(state.currentPage, slots) {
-                        val target = slotIndexForPage(slots, state.currentPage)
-                        if (pagerState.currentPage != target && !pagerState.isScrollInProgress) {
+                        // A page can span two slots (half mode), so compare pages, not slot indices.
+                        val shown = slots.getOrNull(pagerState.currentPage).orEmpty()
+                        if (state.currentPage !in shown && !pagerState.isScrollInProgress) {
                             zoom.reset()
-                            pagerState.animateScrollToPage(target)
+                            pagerState.animateScrollToPage(slotIndexForPage(slots, state.currentPage))
                         }
                     }
                     // Report only once the scroll has settled: a long programmatic jump
@@ -219,6 +246,18 @@ fun ReaderScreen(
                         val action = tapConfig.actionFor(effectiveZone)
                         when {
                             action == TapAction.TOGGLE_MENU -> viewModel.toggleMenu()
+                            // Halves are slots of the same page, so step the pager itself.
+                            halfEnabled ->
+                                if (action.isForward() && pagerState.currentPage >= slots.lastIndex && state.nextBook != null) {
+                                    viewModel.requestNextBookConfirm()
+                                } else {
+                                    halfTapTargetSlot(action, pagerState.currentPage, slots.size)?.let { target ->
+                                        scope.launch {
+                                            zoom.reset()
+                                            pagerState.animateScrollToPage(target)
+                                        }
+                                    }
+                                }
                             // Tapping forward on the last page offers the next queued book.
                             action.isForward() && state.currentPage >= lastPage && state.nextBook != null ->
                                 viewModel.requestNextBookConfirm()
@@ -238,6 +277,9 @@ fun ReaderScreen(
                         SpreadSlot(
                             pages = slots[slotIndex],
                             direction = state.direction,
+                            fitMode = fitMode,
+                            // The half read first sits on the side reading starts from.
+                            showRightHalf = (slotIndex % 2 == 0) == (state.direction == ReadingDirection.RTL),
                             pageSource = viewModel.pageSource,
                             imageLoader = imageLoader,
                             onTapZone = dispatchTap,
@@ -302,9 +344,11 @@ fun ReaderScreen(
             direction = state.direction,
             spreadMode = state.spreadMode,
             spreadEnabled = state.spreadMode.isEnabled(landscape = isLandscape),
+            fitMode = state.fitMode,
             tapConfig = tapConfig,
             onDirectionChange = viewModel::setDirection,
             onSpreadModeChange = viewModel::setSpreadMode,
+            onFitModeChange = viewModel::setFitMode,
             onNudgeOffset = viewModel::nudgeOffset,
             onZoneAction = viewModel::setZoneAction,
             onDismiss = viewModel::closeSettings,
@@ -326,6 +370,8 @@ fun ReaderScreen(
 private fun SpreadSlot(
     pages: List<Int>,
     direction: ReadingDirection,
+    fitMode: FitMode,
+    showRightHalf: Boolean,
     pageSource: PageSource?,
     imageLoader: ImageLoader?,
     onTapZone: (TapZone) -> Unit,
@@ -402,17 +448,21 @@ private fun SpreadSlot(
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 imageLoader?.let { loader ->
                     var pageLoading by remember(page) { mutableStateOf(false) }
-                    AsyncImage(
-                        model = pageSource?.pageModel(page),
-                        contentDescription = null,
-                        imageLoader = loader,
-                        contentScale = ContentScale.Fit,
-                        alignment = alignment,
-                        onState = { state ->
-                            pageLoading = state is AsyncImagePainter.State.Loading
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    val model = pageSource?.pageModel(page)
+                    val onLoading = { loading: Boolean -> pageLoading = loading }
+                    when (fitMode) {
+                        FitMode.HEIGHT -> HeightFitPage(page, model, loader, direction, zoom, onLoading)
+                        FitMode.HALF -> HalfPage(page, model, loader, showRightHalf, onLoading)
+                        FitMode.WIDTH -> AsyncImage(
+                            model = model,
+                            contentDescription = null,
+                            imageLoader = loader,
+                            contentScale = ContentScale.Fit,
+                            alignment = alignment,
+                            onState = { state -> onLoading(state is AsyncImagePainter.State.Loading) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                     PageLoadingIndicator(
                         loading = pageLoading,
                         modifier = Modifier.align(Alignment.Center),
@@ -421,6 +471,124 @@ private fun SpreadSlot(
             }
         }
     }
+}
+
+private fun AsyncImagePainter.State.aspectRatio(): Float? {
+    val size = (this as? AsyncImagePainter.State.Success)?.painter?.intrinsicSize ?: return null
+    return if (size.isSpecified && size.height > 0f) size.width / size.height else null
+}
+
+/**
+ * A page scaled to the full height. When that makes it wider than the screen,
+ * a one-finger drag pans it; once it reaches an edge the drag is left to the
+ * pager, so the next swipe turns the page.
+ */
+@Composable
+private fun HeightFitPage(
+    page: Int,
+    model: Any?,
+    imageLoader: ImageLoader,
+    direction: ReadingDirection,
+    zoom: ReaderZoomState,
+    onLoading: (Boolean) -> Unit,
+) {
+    // -1 shows the left edge, 1 the right edge; start on the side reading begins.
+    var bias by remember(page, direction) {
+        mutableFloatStateOf(if (direction == ReadingDirection.RTL) 1f else -1f)
+    }
+    var aspect by remember(page) { mutableFloatStateOf(0f) }
+    var container by remember { mutableStateOf(IntSize.Zero) }
+    val overflow = (container.height * aspect - container.width).coerceAtLeast(0f)
+
+    AsyncImage(
+        model = model,
+        contentDescription = null,
+        imageLoader = imageLoader,
+        contentScale = ContentScale.FillHeight,
+        alignment = if (overflow > 0f) BiasAlignment(bias, 0f) else Alignment.Center,
+        onState = { state ->
+            onLoading(state is AsyncImagePainter.State.Loading)
+            state.aspectRatio()?.let { aspect = it }
+        },
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { container = it }
+            .testTag(ReaderTags.heightFitTag(page))
+            .semantics { readerPanBias = bias }
+            .pointerInput(overflow) {
+                if (overflow <= 0f) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var travelled = 0f
+                    var panning = false
+                    var passive = false
+                    do {
+                        val event = awaitPointerEvent()
+                        // Pinches and drags on a magnified page belong to the zoom layer.
+                        if (event.changes.count { it.pressed } >= 2 || zoom.isZoomed) passive = true
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (!passive && change != null) {
+                            val dx = change.positionChange().x
+                            if (!panning) {
+                                travelled += dx
+                                panning = abs(travelled) > viewConfiguration.touchSlop
+                            }
+                            if (panning && dx != 0f) {
+                                val moved = (bias - 2f * dx / overflow).coerceIn(-1f, 1f)
+                                if (moved != bias) {
+                                    bias = moved
+                                    change.consume()
+                                } else {
+                                    passive = true
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
+    )
+}
+
+/**
+ * One half of a page, fitted to the screen. The image is laid out on a canvas
+ * twice the screen width, so the requested half fits the screen and is decoded
+ * at that resolution; the other half is clipped away.
+ */
+@Composable
+private fun HalfPage(
+    page: Int,
+    model: Any?,
+    imageLoader: ImageLoader,
+    showRight: Boolean,
+    onLoading: (Boolean) -> Unit,
+) {
+    var aspect by remember(page) { mutableFloatStateOf(0f) }
+    AsyncImage(
+        model = model,
+        contentDescription = null,
+        imageLoader = imageLoader,
+        contentScale = ContentScale.Fit,
+        onState = { state ->
+            onLoading(state is AsyncImagePainter.State.Loading)
+            state.aspectRatio()?.let { aspect = it }
+        },
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag(ReaderTags.halfTag(page, showRight))
+            .clipToBounds()
+            .layout { measurable, constraints ->
+                val width = constraints.maxWidth
+                val height = constraints.maxHeight
+                val placeable = measurable.measure(Constraints.fixed(width * 2, height))
+                // The split line sits on a screen edge; when the half is narrower
+                // than the screen, shift it so the half is centered.
+                val halfWidth = if (aspect > 0f) minOf(width.toFloat(), height * aspect / 2f) else width.toFloat()
+                val slack = ((width - halfWidth) / 2f).roundToInt()
+                layout(width, height) {
+                    placeable.place(if (showRight) -width + slack else -slack, 0)
+                }
+            },
+    )
 }
 
 /**
@@ -450,9 +618,11 @@ private fun ReaderSettingsSheet(
     direction: ReadingDirection,
     spreadMode: SpreadMode,
     spreadEnabled: Boolean,
+    fitMode: FitMode,
     tapConfig: TapZoneConfig,
     onDirectionChange: (ReadingDirection) -> Unit,
     onSpreadModeChange: (SpreadMode) -> Unit,
+    onFitModeChange: (FitMode) -> Unit,
     onNudgeOffset: () -> Unit,
     onZoneAction: (TapZone, TapAction) -> Unit,
     onDismiss: () -> Unit,
@@ -463,6 +633,7 @@ private fun ReaderSettingsSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp)
+                .verticalScroll(rememberScrollState())
                 .testTag(ReaderTags.SETTINGS_SHEET),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -501,6 +672,23 @@ private fun ReaderSettingsSheet(
                 ) {
                     Text("ページを1つずらす")
                 }
+            }
+
+            Text("ページの合わせ方", style = MaterialTheme.typography.bodyLarge)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                FitMode.entries.forEachIndexed { index, mode ->
+                    SegmentedButton(
+                        selected = mode == fitMode,
+                        onClick = { onFitModeChange(mode) },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = FitMode.entries.size),
+                        modifier = Modifier.testTag(ReaderTags.fitModeTag(mode)),
+                    ) {
+                        Text(fitModeLabel(mode))
+                    }
+                }
+            }
+            fitModeDescription(fitMode, spreadEnabled)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             Text("タップ操作", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
@@ -552,6 +740,19 @@ private fun spreadModeLabel(mode: SpreadMode): String = when (mode) {
     SpreadMode.OFF -> "オフ"
     SpreadMode.AUTO -> "自動"
     SpreadMode.ON -> "オン"
+}
+
+private fun fitModeLabel(mode: FitMode): String = when (mode) {
+    FitMode.WIDTH -> "横幅"
+    FitMode.HEIGHT -> "縦幅"
+    FitMode.HALF -> "ハーフ"
+}
+
+private fun fitModeDescription(mode: FitMode, spreadEnabled: Boolean): String? = when {
+    mode == FitMode.WIDTH -> null
+    spreadEnabled -> "見開き表示中は横幅に合わせて表示します。"
+    mode == FitMode.HEIGHT -> "縦いっぱいに表示します。はみ出した左右はスワイプで動かせます。"
+    else -> "ページを左右に分け、半分ずつ 1 ページとして送ります。"
 }
 
 private fun tapActionLabel(action: TapAction): String = when (action) {
@@ -718,6 +919,12 @@ object ReaderTags {
     const val TAP_RIGHT = "reader_tap_right"
 
     fun spreadModeTag(mode: SpreadMode): String = "${SPREAD_MODE_ROW}_${mode.name.lowercase()}"
+
+    fun fitModeTag(mode: FitMode): String = "reader_fit_mode_${mode.name.lowercase()}"
+
+    fun heightFitTag(page: Int): String = "reader_height_fit_$page"
+
+    fun halfTag(page: Int, right: Boolean): String = "reader_half_${page}_${if (right) "right" else "left"}"
 
     fun thumbnailTag(page: Int): String = "reader_thumbnail_$page"
 }
