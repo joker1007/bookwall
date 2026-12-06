@@ -34,6 +34,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -131,6 +132,19 @@ class ReaderViewModelTest {
 
         assertEquals(5, vm.state.value.currentPage)
         assertEquals(ReadingDirection.LTR, vm.state.value.direction)
+    }
+
+    @Test
+    fun `wide single setting is restored and saved per book`() = runTest {
+        readerRepo.preset = ReaderState(wideSingle = true)
+        val vm = viewModel()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.wideSingle)
+
+        vm.setWideSingle(false)
+        advanceUntilIdle()
+
+        assertFalse(readerRepo.saved.values.single().wideSingle)
     }
 
     @Test

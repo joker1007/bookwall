@@ -114,8 +114,11 @@ abstract class OpdsE2eTest {
 
         fun notFound(): MockResponse = MockResponse().setResponseCode(404)
 
-        fun pngBytes(): ByteArray {
-            val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+        fun png(width: Int, height: Int): MockResponse =
+            MockResponse().setResponseCode(200).setBody(Buffer().write(pngBytes(width, height)))
+
+        fun pngBytes(width: Int = 4, height: Int = 4): ByteArray {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val out = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             return out.toByteArray()

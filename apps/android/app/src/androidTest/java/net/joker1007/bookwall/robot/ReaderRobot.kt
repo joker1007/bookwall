@@ -92,6 +92,10 @@ class ReaderRobot(composeRule: ComposeTestRule) : ComposeRobot(composeRule) {
         composeRule.onNodeWithTag(ReaderTags.spreadModeTag(mode)).performClick()
     }
 
+    fun toggleWidePagesSingle() = apply {
+        composeRule.onNodeWithTag(ReaderTags.WIDE_SINGLE_SWITCH).performScrollTo().performClick()
+    }
+
     fun selectFitMode(mode: FitMode) = apply {
         composeRule.onNodeWithTag(ReaderTags.fitModeTag(mode)).performScrollTo().performClick()
     }

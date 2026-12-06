@@ -17,6 +17,7 @@ class ReaderStateRepositoryImpl @Inject constructor(
                     .getOrDefault(ReadingDirection.RTL),
                 spreadMode = SpreadMode.fromStorage(e.spreadMode),
                 fitMode = FitMode.fromStorage(e.fitMode),
+                wideSingle = e.wideSingle,
             )
         }
 
@@ -29,6 +30,7 @@ class ReaderStateRepositoryImpl @Inject constructor(
                 direction = state.direction.name,
                 spreadMode = state.spreadMode.name,
                 fitMode = state.fitMode.name,
+                wideSingle = state.wideSingle,
                 updatedAt = clock(),
                 dirty = true,
             ),

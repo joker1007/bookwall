@@ -1,6 +1,5 @@
 package net.joker1007.bookwall
 
-import android.graphics.Bitmap
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import net.joker1007.bookwall.data.reader.FitMode
@@ -9,10 +8,8 @@ import net.joker1007.bookwall.robot.ReaderRobot
 import net.joker1007.bookwall.robot.onReaderScreen
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.RecordedRequest
-import okio.Buffer
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.ByteArrayOutputStream
 
 /**
  * Fit modes for landscape pages on a portrait screen: height fit pans the
@@ -27,8 +24,8 @@ class ReaderFitModeTest : OpdsE2eTest() {
 
     override fun respond(request: RecordedRequest): MockResponse = when {
         request.path == "/opds" -> feed(FEED)
-        request.path == "/opds/books/1/pages/0" && portraitFirstPage -> page(width = 200, height = 400)
-        request.path!!.startsWith("/opds/books/1/pages/") -> page(width = 400, height = 200)
+        request.path == "/opds/books/1/pages/0" && portraitFirstPage -> png(width = 200, height = 400)
+        request.path!!.startsWith("/opds/books/1/pages/") -> png(width = 400, height = 200)
         else -> notFound()
     }
 
@@ -111,13 +108,6 @@ class ReaderFitModeTest : OpdsE2eTest() {
     private companion object {
         const val SERVER_NAME = "FitMode E2E"
         const val BOOK_TITLE = "Landscape Book"
-
-        fun page(width: Int, height: Int): MockResponse {
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            val out = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            return MockResponse().setResponseCode(200).setBody(Buffer().write(out.toByteArray()))
-        }
 
         val FEED = """
             <?xml version="1.0" encoding="UTF-8"?>
