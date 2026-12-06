@@ -41,7 +41,7 @@ bin/install-release           # 1Password の鍵で署名したリリースビ�
 
 ```sh
 keytool -genkeypair -keystore release.jks -alias bookwall -keyalg RSA -keysize 4096 -validity 10000
-op item create --category=Password --vault=Private --title='Bookwall Android Release Key' \
+op item create --category=Password --vault=Personal --title='bookwall key' \
   'password=<キーストアのパスワード>' 'release.jks[file]=release.jks'
 rm release.jks
 ```

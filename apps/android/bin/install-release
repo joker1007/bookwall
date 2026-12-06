@@ -2,18 +2,18 @@
 # Builds the release APK signed with the key kept in 1Password and installs it
 # on the device connected over USB. Extra arguments go to Gradle.
 #
-# The 1Password item must hold the keystore as a file attachment named
-# "release.jks" and its password in the "password" field.
+# The 1Password item must hold the keystore as the file "jks" in a section
+# named "release", and its password in the "password" field.
 set -euo pipefail
 
-item="${BOOKWALL_OP_ITEM:-op://Private/Bookwall Android Release Key}"
+item="${BOOKWALL_OP_ITEM:-op://Personal/bookwall key}"
 
 cd "$(dirname "$0")/.."
 
 workdir="$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/bookwall-release.XXXXXX")"
 trap 'rm -rf "$workdir"' EXIT
 
-op read --out-file "$workdir/release.jks" "$item/release.jks" >/dev/null
+op read --out-file "$workdir/release.jks" "$item/release/jks" >/dev/null
 
 export BOOKWALL_KEYSTORE_FILE="$workdir/release.jks"
 export BOOKWALL_KEYSTORE_PASSWORD="$item/password"
