@@ -26,6 +26,29 @@ Bookwall サーバーの OPDS フィードを参照し、CBZ / EPUB / PDF / 画�
 ./gradlew :app:connectedDebugAndroidTest  # 端末/エミュレータ必須の E2E(Robot パターン)
 ```
 
+## 実機へのインストール(USB)
+
+端末の USB デバッグを有効にして接続し、`adb devices` で認識されていることを確認する。
+
+```sh
+./gradlew :app:installDebug   # デバッグビルド
+bin/install-release           # 1Password の鍵で署名したリリースビルド
+```
+
+`bin/install-release` は 1Password CLI (`op`) でキーストアとパスワードを取り出し、署名付きのリリース APK をビルドして端末に入れる。鍵はリポジトリにもディスクにも残さない(キーストアは一時ディレクトリに展開し、終了時に消す)。
+
+鍵の準備(初回のみ):
+
+```sh
+keytool -genkeypair -keystore release.jks -alias bookwall -keyalg RSA -keysize 4096 -validity 10000
+op item create --category=Password --vault=Private --title='Bookwall Android Release Key' \
+  'password=<キーストアのパスワード>' 'release.jks[file]=release.jks'
+rm release.jks
+```
+
+- 別の保管庫やアイテム名を使う場合は `BOOKWALL_OP_ITEM=op://<保管庫>/<アイテム>` で指定する
+- 署名設定は環境変数 `BOOKWALL_KEYSTORE_FILE` / `BOOKWALL_KEYSTORE_PASSWORD`(任意で `BOOKWALL_KEY_ALIAS` / `BOOKWALL_KEY_PASSWORD`)から読む。未設定なら従来どおり署名なしのリリースビルドになる
+
 ## アーキテクチャの要点
 
 - **ページ供給の抽象化**: 画像リーダーは `PageSource`(`data/reader/`)からページを受け取る。実装は `OpdsPageSource`(PSE ストリーミング)と `LocalCbzPageSource` / `LocalPdfPageSource`(`data/reader/local/`、キャッシュ済みファイルのローカル描画)。ローカル CBZ のページ順はサーバーの CBZ パーサと同じ小文字辞書順で、進捗ページ番号が相互運用できる

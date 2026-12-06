@@ -21,8 +21,24 @@ android {
         testInstrumentationRunner = "net.joker1007.bookwall.BookwallTestRunner"
     }
 
+    // Release signing is configured from the environment so no key material
+    // lives in the repo; bin/install-release fills it in from 1Password.
+    val releaseKeystore = providers.environmentVariable("BOOKWALL_KEYSTORE_FILE").orNull
+    if (releaseKeystore != null) {
+        signingConfigs {
+            create("release") {
+                val keystorePassword = providers.environmentVariable("BOOKWALL_KEYSTORE_PASSWORD").get()
+                storeFile = file(releaseKeystore)
+                storePassword = keystorePassword
+                keyAlias = providers.environmentVariable("BOOKWALL_KEY_ALIAS").getOrElse("bookwall")
+                keyPassword = providers.environmentVariable("BOOKWALL_KEY_PASSWORD").getOrElse(keystorePassword)
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
