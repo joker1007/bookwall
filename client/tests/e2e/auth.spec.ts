@@ -1,8 +1,8 @@
 import { test, expect, openUserMenu } from "./helpers/test-base";
 
 test.describe("authentication", () => {
-  test("signup lands on home and survives a reload", async ({ page, signup }) => {
-    await signup();
+  test("signup lands on home and survives a reload", async ({ page, signupViaUi }) => {
+    await signupViaUi();
     await expect(page.getByRole("heading", { name: "Home" })).toBeVisible();
 
     await page.reload();
@@ -12,10 +12,10 @@ test.describe("authentication", () => {
 
   test("logout returns to /login and the same credentials log back in", async ({
     page,
-    signup,
+    signupViaUi,
     login,
   }) => {
-    const creds = await signup();
+    const creds = await signupViaUi();
 
     await openUserMenu(page);
     await page.getByRole("menuitem", { name: "Log out" }).click();
@@ -41,13 +41,13 @@ test.describe("authentication", () => {
 test.describe("public registration", () => {
   test("signup closes after the first account and reopens from settings", async ({
     page,
-    signup,
+    signupViaUi,
     login,
   }) => {
     await page.goto("/ui/login");
     await expect(page.getByRole("link", { name: "Sign up" })).toBeVisible();
 
-    const creds = await signup();
+    const creds = await signupViaUi();
 
     await openUserMenu(page);
     await page.getByRole("menuitem", { name: "Log out" }).click();
@@ -79,7 +79,7 @@ test.describe("public registration", () => {
     await expect(page).toHaveURL(/\/ui\/login(\?.*)?$/);
     await expect(page.getByRole("link", { name: "Sign up" })).toBeVisible();
 
-    await signup();
+    await signupViaUi();
     await expect(page.getByRole("heading", { name: "Home" })).toBeVisible();
   });
 });

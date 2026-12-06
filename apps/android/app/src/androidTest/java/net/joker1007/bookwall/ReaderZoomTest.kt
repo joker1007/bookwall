@@ -1,31 +1,11 @@
 package net.joker1007.bookwall
 
-import android.graphics.Bitmap
-import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import net.joker1007.bookwall.feature.catalog.BookDetailTags
-import net.joker1007.bookwall.feature.reader.ReaderTags
-import net.joker1007.bookwall.robot.onCatalogScreen
 import net.joker1007.bookwall.robot.onReaderScreen
-import net.joker1007.bookwall.robot.onServerForm
-import net.joker1007.bookwall.robot.onServersScreen
-import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
-import okio.Buffer
-import org.junit.After
-import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.ByteArrayOutputStream
 
 /**
  * End-to-end coverage for pinch-zoom in the image reader: pinching magnifies the
@@ -33,38 +13,18 @@ import java.io.ByteArrayOutputStream
  * explicit page turn resets back to fit.
  */
 @RunWith(AndroidJUnit4::class)
-class ReaderZoomTest {
+class ReaderZoomTest : OpdsE2eTest() {
 
-    @get:Rule
-    val composeRule = createAndroidComposeRule<MainActivity>()
-
-    private lateinit var server: MockWebServer
-
-    @Before
-    fun setUp() {
-        server = MockWebServer().apply {
-            dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest): MockResponse = when {
-                    request.path == "/opds" -> MockResponse().setResponseCode(200).setBody(FEED)
-                    request.path!!.startsWith("/opds/books/1/pages/") ->
-                        MockResponse().setResponseCode(200).setBody(Buffer().write(pngBytes()))
-                    else -> MockResponse().setResponseCode(404)
-                }
-            }
-            start()
-        }
-        deleteAllServers()
-    }
-
-    @After
-    fun tearDown() {
-        deleteAllServers()
-        server.shutdown()
+    override fun respond(request: RecordedRequest): MockResponse = when {
+        request.path == "/opds" -> feed(FEED)
+        request.path!!.startsWith("/opds/books/1/pages/") -> png()
+        else -> notFound()
     }
 
     @Test
     fun pinchZoomsAndPageTurnResetsIt() {
-        openReader()
+        openCatalog(SERVER_NAME, awaitEntry = BOOK_TITLE)
+        openReader(BOOK_TITLE)
 
         composeRule.onReaderScreen {
             // Pinching out magnifies the current page.
@@ -82,54 +42,9 @@ class ReaderZoomTest {
         }
     }
 
-    private fun openReader() {
-        val baseUrl = server.url("/opds").toString()
-        composeRule.onServersScreen { clickAdd() }
-        composeRule.onServerForm {
-            enterName(SERVER_NAME)
-            enterUrl(baseUrl)
-            save()
-        }
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithText(SERVER_NAME).fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithText(SERVER_NAME).performClick()
-        composeRule.onCatalogScreen { assertDisplayed() }
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithText(BOOK_TITLE).fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithText(BOOK_TITLE).performClick()
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithTag(BookDetailTags.READ_BUTTON).fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithTag(BookDetailTags.READ_BUTTON).performClick()
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithTag(ReaderTags.PAGER).fetchSemanticsNodes().isNotEmpty()
-        }
-    }
-
-    private fun deleteAllServers() {
-        composeRule.waitForIdle()
-        repeat(MAX_SERVERS) {
-            val deletes = composeRule.onAllNodesWithContentDescription("削除").fetchSemanticsNodes()
-            if (deletes.isEmpty()) return
-            composeRule.onAllNodesWithContentDescription("削除")[0].performClick()
-            composeRule.waitForIdle()
-        }
-    }
-
     private companion object {
         const val SERVER_NAME = "Zoom E2E"
         const val BOOK_TITLE = "Zoomable Book"
-        const val TIMEOUT = 5_000L
-        const val MAX_SERVERS = 20
-
-        fun pngBytes(): ByteArray {
-            val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
-            val out = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            return out.toByteArray()
-        }
 
         // The reader opens on page 1 (no pse:lastRead) so a forward tap turns a page.
         val FEED = """

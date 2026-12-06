@@ -11,6 +11,7 @@ type Credentials = { email: string; password: string };
 type Fixtures = {
   resetDb: void;
   signup: (creds?: Partial<Credentials>) => Promise<Credentials>;
+  signupViaUi: (creds?: Partial<Credentials>) => Promise<Credentials>;
   login: (creds: Credentials) => Promise<void>;
   setLanguage: (code: "en" | "ja") => Promise<void>;
 };
@@ -41,12 +42,28 @@ export const test = base.extend<Fixtures>({
     });
   },
 
+  // Registers through the API and leaves the page where it is; the session
+  // cookie lands in the browser context. Use signupViaUi to exercise the form.
   signup: async ({ page }, use) => {
     await use(async (overrides) => {
-      const creds: Credentials = {
-        email: overrides?.email ?? uniqueEmail(),
-        password: overrides?.password ?? "password1234",
-      };
+      const creds = buildCredentials(overrides);
+      const res = await page.request.post("/api/registrations", {
+        data: {
+          email_address: creds.email,
+          password: creds.password,
+          password_confirmation: creds.password,
+        },
+      });
+      if (!res.ok()) {
+        throw new Error(`signup failed: HTTP ${res.status()} (response: ${await res.text()})`);
+      }
+      return creds;
+    });
+  },
+
+  signupViaUi: async ({ page }, use) => {
+    await use(async (overrides) => {
+      const creds = buildCredentials(overrides);
       await page.goto("/ui/signup");
       await page.locator("#email").fill(creds.email);
       await page.locator("#password").fill(creds.password);
@@ -90,6 +107,13 @@ async function applyLanguage(context: BrowserContext, code: "en" | "ja") {
       window.localStorage.setItem("bookwall-language", c);
     }
   }, code);
+}
+
+function buildCredentials(overrides?: Partial<Credentials>): Credentials {
+  return {
+    email: overrides?.email ?? uniqueEmail(),
+    password: overrides?.password ?? "password1234",
+  };
 }
 
 function uniqueEmail() {

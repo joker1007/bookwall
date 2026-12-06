@@ -6,6 +6,7 @@ test.describe("i18n", () => {
     signup,
   }) => {
     await signup();
+    await page.goto("/ui/");
     await expect(page.getByRole("heading", { name: "Home" })).toBeVisible();
 
     // EN → JA
