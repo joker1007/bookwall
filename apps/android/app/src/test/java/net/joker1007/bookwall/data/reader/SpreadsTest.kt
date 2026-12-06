@@ -41,4 +41,28 @@ class SpreadsTest {
     fun `empty when no pages`() {
         assertEquals(emptyList<List<Int>>(), buildSpreads(0, spreadEnabled = true, offset = 0))
     }
+
+    @Test
+    fun `half slots give every page two consecutive slots`() {
+        assertEquals(
+            listOf(
+                HalfSlot(0, HalfPart.FIRST), HalfSlot(0, HalfPart.SECOND),
+                HalfSlot(1, HalfPart.FIRST), HalfSlot(1, HalfPart.SECOND),
+            ),
+            buildHalfSlots(pageCount = 2),
+        )
+        assertEquals(emptyList<HalfSlot>(), buildHalfSlots(0))
+    }
+
+    @Test
+    fun `half slots keep portrait pages whole`() {
+        assertEquals(
+            listOf(
+                HalfSlot(0, HalfPart.WHOLE),
+                HalfSlot(1, HalfPart.FIRST), HalfSlot(1, HalfPart.SECOND),
+                HalfSlot(2, HalfPart.WHOLE),
+            ),
+            buildHalfSlots(pageCount = 3, wholePages = setOf(0, 2)),
+        )
+    }
 }

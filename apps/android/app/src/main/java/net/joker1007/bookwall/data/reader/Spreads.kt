@@ -27,6 +27,24 @@ fun buildSpreads(pageCount: Int, spreadEnabled: Boolean, offset: Int): List<List
     return slots
 }
 
+enum class HalfPart { WHOLE, FIRST, SECOND }
+
+data class HalfSlot(val page: Int, val part: HalfPart)
+
+/**
+ * Slots for [FitMode.HALF]: a page takes two consecutive slots, the half read
+ * first and then the other one. [wholePages] (those found to be portrait) take
+ * a single slot instead.
+ */
+fun buildHalfSlots(pageCount: Int, wholePages: Set<Int> = emptySet()): List<HalfSlot> =
+    (0 until pageCount.coerceAtLeast(0)).flatMap { page ->
+        if (page in wholePages) {
+            listOf(HalfSlot(page, HalfPart.WHOLE))
+        } else {
+            listOf(HalfSlot(page, HalfPart.FIRST), HalfSlot(page, HalfPart.SECOND))
+        }
+    }
+
 /** Index of the slot that contains [page], or 0 if not found. */
 fun slotIndexForPage(slots: List<List<Int>>, page: Int): Int =
     slots.indexOfFirst { page in it }.coerceAtLeast(0)

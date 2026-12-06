@@ -9,6 +9,7 @@ data class ReaderStateEntity(
     val currentPage: Int,
     val direction: String,
     val spreadMode: String,
+    val fitMode: String = "WIDTH",
     val updatedAt: Long,
     /** True while the latest progress has not been pushed to the server. */
     val dirty: Boolean = false,

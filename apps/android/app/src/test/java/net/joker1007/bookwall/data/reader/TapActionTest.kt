@@ -59,4 +59,32 @@ class TapActionTest {
         assertNull(tapTargetPage(TapAction.TOGGLE_MENU, singleSlots, currentPage = 3))
         assertNull(tapTargetPage(TapAction.NONE, singleSlots, currentPage = 3))
     }
+
+    // Page 1 is portrait: slots are 0a 0b 1 2a 2b.
+    private val halfSlots = buildHalfSlots(pageCount = 3, wholePages = setOf(1))
+
+    @Test
+    fun `half mode steps one slot at a time`() {
+        assertEquals(1, halfTapTargetSlot(TapAction.NEXT, currentSlot = 0, slots = halfSlots))
+        assertEquals(2, halfTapTargetSlot(TapAction.NEXT, currentSlot = 1, slots = halfSlots))
+        assertEquals(3, halfTapTargetSlot(TapAction.NEXT, currentSlot = 2, slots = halfSlots))
+        assertEquals(2, halfTapTargetSlot(TapAction.PREVIOUS, currentSlot = 3, slots = halfSlots))
+    }
+
+    @Test
+    fun `half mode single and continuous actions land on a page's first slot`() {
+        assertEquals(2, halfTapTargetSlot(TapAction.NEXT_SINGLE, currentSlot = 1, slots = halfSlots))
+        assertEquals(3, halfTapTargetSlot(TapAction.NEXT_SINGLE, currentSlot = 2, slots = halfSlots))
+        assertEquals(2, halfTapTargetSlot(TapAction.PREVIOUS_SINGLE, currentSlot = 4, slots = halfSlots))
+        assertEquals(3, halfTapTargetSlot(TapAction.NEXT_CONTINUOUS, currentSlot = 1, slots = halfSlots, continuousStep = 2))
+    }
+
+    @Test
+    fun `half mode clamps to the first and last slot`() {
+        assertEquals(0, halfTapTargetSlot(TapAction.PREVIOUS, currentSlot = 0, slots = halfSlots))
+        assertEquals(0, halfTapTargetSlot(TapAction.PREVIOUS_SINGLE, currentSlot = 1, slots = halfSlots))
+        assertEquals(4, halfTapTargetSlot(TapAction.NEXT, currentSlot = 4, slots = halfSlots))
+        assertEquals(4, halfTapTargetSlot(TapAction.NEXT_CONTINUOUS, currentSlot = 2, slots = halfSlots))
+        assertNull(halfTapTargetSlot(TapAction.TOGGLE_MENU, currentSlot = 2, slots = halfSlots))
+    }
 }
