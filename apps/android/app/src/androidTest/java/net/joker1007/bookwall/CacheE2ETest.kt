@@ -3,13 +3,9 @@ package net.joker1007.bookwall
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,18 +16,12 @@ import net.joker1007.bookwall.data.cache.AndroidCacheDownloadNotifier
 import net.joker1007.bookwall.feature.catalog.BookDetailTags
 import net.joker1007.bookwall.feature.reader.ReaderTags
 import net.joker1007.bookwall.feature.servers.ServersScreenTags
-import net.joker1007.bookwall.robot.onCatalogScreen
-import net.joker1007.bookwall.robot.onServerForm
 import net.joker1007.bookwall.robot.onServersScreen
-import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertTrue
-import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
@@ -43,49 +33,29 @@ import java.util.zip.ZipOutputStream
  * open of the cached CBZ (server down), and the downloads screen.
  */
 @RunWith(AndroidJUnit4::class)
-class CacheE2ETest {
-
-    @get:Rule
-    val composeRule = createAndroidComposeRule<MainActivity>()
-
-    private lateinit var server: MockWebServer
+class CacheE2ETest : OpdsE2eTest() {
 
     private val context: Context get() = composeRule.activity.applicationContext
 
-    @Before
-    fun setUp() {
-        server = MockWebServer().apply {
-            dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest): MockResponse = when {
-                    request.path == "/opds" -> MockResponse().setResponseCode(200).setBody(FEED)
-                    request.path == "/opds/books/1/file.cbz" ->
-                        MockResponse().setResponseCode(200).setBody(Buffer().write(cbzBytes()))
-                    request.path!!.startsWith("/opds/books/1/pages/") ->
-                        MockResponse().setResponseCode(200).setBody(Buffer().write(pngBytes()))
-                    else -> MockResponse().setResponseCode(404)
-                }
-            }
-            start()
-        }
-        cleanState()
+    override fun respond(request: RecordedRequest): MockResponse = when {
+        request.path == "/opds" -> feed(FEED)
+        request.path == "/opds/books/1/file.cbz" ->
+            MockResponse().setResponseCode(200).setBody(Buffer().write(cbzBytes()))
+        request.path!!.startsWith("/opds/books/1/pages/") -> png()
+        else -> notFound()
     }
 
     @After
-    fun tearDown() {
+    fun restoreDeviceState() {
         restoreWifi()
         context.getSystemService(NotificationManager::class.java).cancelAll()
-        cleanState()
-        server.shutdown()
     }
 
     @Test
     fun downloadsFromDetailShowsBadgeAndDeletesCache() {
-        openCatalog()
+        openCatalog(SERVER_NAME, awaitEntry = BOOK_TITLE)
 
-        composeRule.onNodeWithText(BOOK_TITLE).performClick()
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithTag(BookDetailTags.DOWNLOAD_BUTTON).fetchSemanticsNodes().isNotEmpty()
-        }
+        openBookDetail(BOOK_TITLE, awaitTag = BookDetailTags.DOWNLOAD_BUTTON)
         composeRule.onNodeWithTag(BookDetailTags.DOWNLOAD_BUTTON).performClick()
 
         // The background worker completes the download; the badge turns into a check.
@@ -93,9 +63,7 @@ class CacheE2ETest {
             composeRule.onAllNodesWithContentDescription("ダウンロード済み").fetchSemanticsNodes().isNotEmpty()
         }
 
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithTag(BookDetailTags.DELETE_CACHE_BUTTON).fetchSemanticsNodes().isNotEmpty()
-        }
+        waitForTag(BookDetailTags.DELETE_CACHE_BUTTON)
         composeRule.onNodeWithTag(BookDetailTags.DELETE_CACHE_BUTTON).performClick()
         composeRule.onNodeWithTag(BookDetailTags.DELETE_CACHE_CONFIRM).performClick()
 
@@ -107,12 +75,9 @@ class CacheE2ETest {
 
     @Test
     fun opensCachedBookOfflineFromDownloadsScreen() {
-        openCatalog()
+        openCatalog(SERVER_NAME, awaitEntry = BOOK_TITLE)
 
-        composeRule.onNodeWithText(BOOK_TITLE).performClick()
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithTag(BookDetailTags.DOWNLOAD_BUTTON).fetchSemanticsNodes().isNotEmpty()
-        }
+        openBookDetail(BOOK_TITLE, awaitTag = BookDetailTags.DOWNLOAD_BUTTON)
         composeRule.onNodeWithTag(BookDetailTags.DOWNLOAD_BUTTON).performClick()
         composeRule.waitUntil(DOWNLOAD_TIMEOUT) {
             composeRule.onAllNodesWithContentDescription("ダウンロード済み").fetchSemanticsNodes().isNotEmpty()
@@ -127,30 +92,19 @@ class CacheE2ETest {
         composeRule.onServersScreen { assertScreenDisplayed() }
         composeRule.onNodeWithTag(ServersScreenTags.DOWNLOADS_BUTTON).performClick()
 
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithText(BOOK_TITLE).fetchSemanticsNodes().isNotEmpty()
-        }
+        waitForText(BOOK_TITLE)
         composeRule.onNodeWithText(BOOK_TITLE).performClick()
 
         // The cached CBZ opens in the image reader fully offline.
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithTag(ReaderTags.PAGER).fetchSemanticsNodes().isNotEmpty()
-        }
+        waitForTag(ReaderTags.PAGER)
     }
 
     @Test
     fun autoCachesTheBookOpenedInTheReader() {
-        openCatalog()
+        openCatalog(SERVER_NAME, awaitEntry = BOOK_TITLE)
 
         // Default settings: auto-cache on read is ON. Just read the book.
-        composeRule.onNodeWithText(BOOK_TITLE).performClick()
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithTag(BookDetailTags.READ_BUTTON).fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithTag(BookDetailTags.READ_BUTTON).performClick()
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithTag(ReaderTags.PAGER).fetchSemanticsNodes().isNotEmpty()
-        }
+        openReader(BOOK_TITLE)
 
         Espresso.pressBack() // reader -> catalog
         composeRule.waitUntil(DOWNLOAD_TIMEOUT) {
@@ -160,21 +114,16 @@ class CacheE2ETest {
 
     @Test
     fun cancelsDownloadOnMeteredNetworkAndNotifies() {
-        openCatalog()
+        openCatalog(SERVER_NAME, awaitEntry = BOOK_TITLE)
         useMeteredNetwork()
 
-        composeRule.onNodeWithText(BOOK_TITLE).performClick()
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithTag(BookDetailTags.DOWNLOAD_BUTTON).fetchSemanticsNodes().isNotEmpty()
-        }
+        openBookDetail(BOOK_TITLE, awaitTag = BookDetailTags.DOWNLOAD_BUTTON)
         composeRule.onNodeWithTag(BookDetailTags.DOWNLOAD_BUTTON).performClick()
 
         composeRule.waitUntil(DOWNLOAD_TIMEOUT) { cancelNotificationText() != null }
         assertTrue(cancelNotificationText()!!.contains("「$BOOK_TITLE」"))
         // The book is no longer queued, so the detail sheet offers the download again.
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithTag(BookDetailTags.DOWNLOAD_BUTTON).fetchSemanticsNodes().isNotEmpty()
-        }
+        waitForTag(BookDetailTags.DOWNLOAD_BUTTON)
     }
 
     private fun useMeteredNetwork() {
@@ -203,49 +152,11 @@ class CacheE2ETest {
         InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command).close()
     }
 
-    private fun openCatalog() {
-        val baseUrl = server.url("/opds").toString()
-        composeRule.onServersScreen { clickAdd() }
-        composeRule.onServerForm {
-            enterName(SERVER_NAME)
-            enterUrl(baseUrl)
-            save()
-        }
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithText(SERVER_NAME).fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithText(SERVER_NAME).performClick()
-        composeRule.onCatalogScreen { assertDisplayed() }
-        composeRule.waitUntil(TIMEOUT) {
-            composeRule.onAllNodesWithText(BOOK_TITLE).fetchSemanticsNodes().isNotEmpty()
-        }
-    }
-
-    /** Removes servers (which cascades cached books) so runs stay independent. */
-    private fun cleanState() {
-        composeRule.waitForIdle()
-        repeat(MAX_SERVERS) {
-            val deletes = composeRule.onAllNodesWithContentDescription("削除").fetchSemanticsNodes()
-            if (deletes.isEmpty()) return
-            composeRule.onAllNodesWithContentDescription("削除")[0].performClick()
-            composeRule.waitForIdle()
-        }
-    }
-
     private companion object {
         const val SERVER_NAME = "Cache E2E"
         const val BOOK_TITLE = "Cache Book"
-        const val TIMEOUT = 5_000L
         const val DOWNLOAD_TIMEOUT = 30_000L
         const val NETWORK_TIMEOUT = 20_000L
-        const val MAX_SERVERS = 20
-
-        fun pngBytes(): ByteArray {
-            val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
-            val out = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            return out.toByteArray()
-        }
 
         fun cbzBytes(): ByteArray {
             val out = ByteArrayOutputStream()
