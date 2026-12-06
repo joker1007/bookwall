@@ -8,6 +8,7 @@ const FIXTURES_PATH = fileURLToPath(
 test.describe("library sidebar", () => {
   test("shows empty hint when no libraries are registered", async ({ page, signup }) => {
     await signup();
+    await page.goto("/ui/");
     await expect(page.getByText("No libraries yet")).toBeVisible();
   });
 
@@ -63,6 +64,9 @@ test.describe("library sidebar", () => {
     await signup();
 
     await page.goto("/ui/settings/libraries");
+    await expect(page.getByRole("heading", { name: "Library settings" })).toBeVisible();
+    await expect(page.getByText("No libraries yet.")).toBeVisible();
+
     await page.getByRole("button", { name: "Add", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
@@ -73,6 +77,7 @@ test.describe("library sidebar", () => {
 
     const row = page.getByRole("row", { name: /Trash Lib/ });
     await expect(row).toBeVisible();
+    await expect(row.getByRole("cell", { name: "/tmp/bookwall-trash-lib" })).toBeVisible();
 
     // The delete handler goes through window.confirm; auto-accept it.
     page.once("dialog", (d) => d.accept());
@@ -83,5 +88,6 @@ test.describe("library sidebar", () => {
     await expect(page.getByText("Deletion started")).not.toBeVisible();
 
     await expect(page.getByRole("row", { name: /Trash Lib/ })).toHaveCount(0);
+    await expect(page.getByText("No libraries yet.")).toBeVisible();
   });
 });

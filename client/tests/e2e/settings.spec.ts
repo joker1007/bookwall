@@ -1,36 +1,5 @@
 import { test, expect } from "./helpers/test-base";
 
-test.describe("settings — libraries", () => {
-  test("create, list, and delete a library", async ({ page, signup }) => {
-    await signup();
-    await page.goto("/ui/settings/libraries");
-    await expect(
-      page.getByRole("heading", { name: "Library settings" }),
-    ).toBeVisible();
-
-    // Empty state visible up front.
-    await expect(page.getByText("No libraries yet.")).toBeVisible();
-
-    await page.getByRole("button", { name: "Add", exact: true }).click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toBeVisible();
-    await dialog.locator("#lib-name").fill("E2E Library");
-    await dialog.locator("#lib-path").fill("/tmp/bookwall-e2e-library");
-    await dialog.getByRole("button", { name: "Save", exact: true }).click();
-
-    await expect(dialog).not.toBeVisible();
-    await expect(page.getByRole("cell", { name: "E2E Library" })).toBeVisible();
-    await expect(
-      page.getByRole("cell", { name: "/tmp/bookwall-e2e-library" }),
-    ).toBeVisible();
-
-    // Auto-accept the window.confirm prompt that the delete button triggers.
-    page.once("dialog", (d) => d.accept());
-    await page.getByRole("button", { name: "Delete", exact: true }).click();
-    await expect(page.getByText("No libraries yet.")).toBeVisible();
-  });
-});
-
 test.describe("settings — scheduled tasks", () => {
   test("global task toggles and per-library auto scan persist across reload", async ({
     page,
