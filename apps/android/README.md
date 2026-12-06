@@ -46,6 +46,7 @@ op item create --category=Password --vault=Personal --title='bookwall key' \
 rm release.jks
 ```
 
+- デバッグビルドのアプリ ID は `net.joker1007.bookwall.debug`。リリースビルド(`net.joker1007.bookwall`)とは別アプリとして同じ端末に共存する
 - 別の保管庫やアイテム名を使う場合は `BOOKWALL_OP_ITEM=op://<保管庫>/<アイテム>` で指定する
 - 署名設定は環境変数 `BOOKWALL_KEYSTORE_FILE` / `BOOKWALL_KEYSTORE_PASSWORD`(任意で `BOOKWALL_KEY_ALIAS` / `BOOKWALL_KEY_PASSWORD`)から読む。未設定なら従来どおり署名なしのリリースビルドになる
 
