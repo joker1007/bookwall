@@ -44,9 +44,25 @@ class SpreadsTest {
 
     @Test
     fun `half slots give every page two consecutive slots`() {
-        val slots = buildHalfSlots(pageCount = 3)
-        assertEquals(listOf(listOf(0), listOf(0), listOf(1), listOf(1), listOf(2), listOf(2)), slots)
-        assertEquals(2, slotIndexForPage(slots, 1))
-        assertEquals(emptyList<List<Int>>(), buildHalfSlots(0))
+        assertEquals(
+            listOf(
+                HalfSlot(0, HalfPart.FIRST), HalfSlot(0, HalfPart.SECOND),
+                HalfSlot(1, HalfPart.FIRST), HalfSlot(1, HalfPart.SECOND),
+            ),
+            buildHalfSlots(pageCount = 2),
+        )
+        assertEquals(emptyList<HalfSlot>(), buildHalfSlots(0))
+    }
+
+    @Test
+    fun `half slots keep portrait pages whole`() {
+        assertEquals(
+            listOf(
+                HalfSlot(0, HalfPart.WHOLE),
+                HalfSlot(1, HalfPart.FIRST), HalfSlot(1, HalfPart.SECOND),
+                HalfSlot(2, HalfPart.WHOLE),
+            ),
+            buildHalfSlots(pageCount = 3, wholePages = setOf(0, 2)),
+        )
     }
 }

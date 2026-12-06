@@ -17,15 +17,18 @@ import java.io.ByteArrayOutputStream
 /**
  * Fit modes for landscape pages on a portrait screen: height fit pans the
  * overflowing width before a swipe turns the page, and half mode steps through
- * each page as two halves. Spreads fall back to showing whole pages.
+ * each landscape page as two halves while portrait pages stay whole. Spreads
+ * fall back to showing whole pages.
  */
 @RunWith(AndroidJUnit4::class)
 class ReaderFitModeTest : OpdsE2eTest() {
 
+    private var portraitFirstPage = false
+
     override fun respond(request: RecordedRequest): MockResponse = when {
         request.path == "/opds" -> feed(FEED)
-        request.path!!.startsWith("/opds/books/1/pages/") ->
-            MockResponse().setResponseCode(200).setBody(Buffer().write(landscapePng()))
+        request.path == "/opds/books/1/pages/0" && portraitFirstPage -> page(width = 200, height = 400)
+        request.path!!.startsWith("/opds/books/1/pages/") -> page(width = 400, height = 200)
         else -> notFound()
     }
 
@@ -42,6 +45,23 @@ class ReaderFitModeTest : OpdsE2eTest() {
             assertHalfShown(page = 0, right = false)
             tapLeftZone()
             assertHalfShown(page = 1, right = true)
+        }
+    }
+
+    @Test
+    fun halfModeKeepsPortraitPagesWhole() {
+        portraitFirstPage = true
+        openCatalog(SERVER_NAME, awaitEntry = BOOK_TITLE)
+        openReader(BOOK_TITLE)
+        selectInSettings { selectFitMode(FitMode.HALF) }
+
+        composeRule.onReaderScreen {
+            assertHeightFitShown(page = 0)
+            assertNoHalfPages(page = 0)
+            tapLeftZone()
+            assertHalfShown(page = 1, right = true)
+            tapLeftZone()
+            assertHalfShown(page = 1, right = false)
         }
     }
 
@@ -92,11 +112,11 @@ class ReaderFitModeTest : OpdsE2eTest() {
         const val SERVER_NAME = "FitMode E2E"
         const val BOOK_TITLE = "Landscape Book"
 
-        fun landscapePng(): ByteArray {
-            val bitmap = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888)
+        fun page(width: Int, height: Int): MockResponse {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val out = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            return out.toByteArray()
+            return MockResponse().setResponseCode(200).setBody(Buffer().write(out.toByteArray()))
         }
 
         val FEED = """

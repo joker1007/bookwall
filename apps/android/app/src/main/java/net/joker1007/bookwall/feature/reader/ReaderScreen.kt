@@ -111,6 +111,8 @@ import kotlinx.coroutines.launch
 import net.joker1007.bookwall.data.reader.FitMode
 import net.joker1007.bookwall.data.reader.buildHalfSlots
 import net.joker1007.bookwall.data.reader.halfTapTargetSlot
+import androidx.compose.runtime.mutableStateMapOf
+import net.joker1007.bookwall.data.reader.HalfPart
 
 private const val ZOOM_EPS = 0.01f
 private const val MAX_ZOOM_SCALE = 4f
@@ -199,9 +201,16 @@ fun ReaderScreen(
                 val spreadEnabled = state.spreadMode.isEnabled(landscape = isLandscape)
                 val fitMode = state.fitMode.effective(spreadEnabled)
                 val halfEnabled = fitMode == FitMode.HALF
-                val slots = remember(state.pageCount, spreadEnabled, state.pageOffset, halfEnabled) {
+                // Pages found to be portrait once loaded; half mode keeps those whole.
+                val wholePages = remember { mutableStateMapOf<Int, Boolean>() }
+                val halfSlots by remember(state.pageCount, halfEnabled) {
+                    derivedStateOf {
+                        if (halfEnabled) buildHalfSlots(state.pageCount, wholePages.keys.toSet()) else emptyList()
+                    }
+                }
+                val slots = remember(state.pageCount, spreadEnabled, state.pageOffset, halfSlots) {
                     if (halfEnabled) {
-                        buildHalfSlots(state.pageCount)
+                        halfSlots.map { listOf(it.page) }
                     } else {
                         buildSpreads(state.pageCount, spreadEnabled, state.pageOffset)
                     }
@@ -251,7 +260,7 @@ fun ReaderScreen(
                                 if (action.isForward() && pagerState.currentPage >= slots.lastIndex && state.nextBook != null) {
                                     viewModel.requestNextBookConfirm()
                                 } else {
-                                    halfTapTargetSlot(action, pagerState.currentPage, slots.size)?.let { target ->
+                                    halfTapTargetSlot(action, pagerState.currentPage, halfSlots)?.let { target ->
                                         scope.launch {
                                             zoom.reset()
                                             pagerState.animateScrollToPage(target)
@@ -270,6 +279,12 @@ fun ReaderScreen(
                         reverseLayout = state.direction == ReadingDirection.RTL,
                         beyondViewportPageCount = 1,
                         userScrollEnabled = !zoomed,
+                        // Keyed so the shown half stays put when an earlier page turns out to be portrait.
+                        key = if (halfEnabled) {
+                            { index -> halfSlots.getOrNull(index)?.let { "${it.page}:${it.part}" } ?: index }
+                        } else {
+                            null
+                        },
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag(ReaderTags.PAGER),
@@ -278,8 +293,8 @@ fun ReaderScreen(
                             pages = slots[slotIndex],
                             direction = state.direction,
                             fitMode = fitMode,
-                            // The half read first sits on the side reading starts from.
-                            showRightHalf = (slotIndex % 2 == 0) == (state.direction == ReadingDirection.RTL),
+                            halfPart = halfSlots.getOrNull(slotIndex)?.part ?: HalfPart.WHOLE,
+                            onPortraitPage = { page -> wholePages[page] = true },
                             pageSource = viewModel.pageSource,
                             imageLoader = imageLoader,
                             onTapZone = dispatchTap,
@@ -371,7 +386,8 @@ private fun SpreadSlot(
     pages: List<Int>,
     direction: ReadingDirection,
     fitMode: FitMode,
-    showRightHalf: Boolean,
+    halfPart: HalfPart,
+    onPortraitPage: (Int) -> Unit,
     pageSource: PageSource?,
     imageLoader: ImageLoader?,
     onTapZone: (TapZone) -> Unit,
@@ -450,10 +466,18 @@ private fun SpreadSlot(
                     var pageLoading by remember(page) { mutableStateOf(false) }
                     val model = pageSource?.pageModel(page)
                     val onLoading = { loading: Boolean -> pageLoading = loading }
-                    when (fitMode) {
-                        FitMode.HEIGHT -> HeightFitPage(page, model, loader, direction, zoom, onLoading)
-                        FitMode.HALF -> HalfPage(page, model, loader, showRightHalf, onLoading)
-                        FitMode.WIDTH -> AsyncImage(
+                    when {
+                        fitMode == FitMode.HALF && halfPart != HalfPart.WHOLE -> HalfPage(
+                            page = page,
+                            model = model,
+                            imageLoader = loader,
+                            // The half read first sits on the side reading starts from.
+                            showRight = (halfPart == HalfPart.FIRST) == (direction == ReadingDirection.RTL),
+                            onLoading = onLoading,
+                            onPortrait = { onPortraitPage(page) },
+                        )
+                        fitMode != FitMode.WIDTH -> HeightFitPage(page, model, loader, direction, zoom, onLoading)
+                        else -> AsyncImage(
                             model = model,
                             contentDescription = null,
                             imageLoader = loader,
@@ -550,9 +574,10 @@ private fun HeightFitPage(
 }
 
 /**
- * One half of a page, fitted to the screen. The image is laid out on a canvas
- * twice the screen width, so the requested half fits the screen and is decoded
- * at that resolution; the other half is clipped away.
+ * One half of a landscape page, fitted to the screen. The image is laid out on
+ * a canvas twice the screen width, so the requested half fits the screen and is
+ * decoded at that resolution; the other half is clipped away. Nothing is drawn
+ * until the page is known to be landscape; a portrait one is reported instead.
  */
 @Composable
 private fun HalfPage(
@@ -561,6 +586,7 @@ private fun HalfPage(
     imageLoader: ImageLoader,
     showRight: Boolean,
     onLoading: (Boolean) -> Unit,
+    onPortrait: () -> Unit,
 ) {
     var aspect by remember(page) { mutableFloatStateOf(0f) }
     AsyncImage(
@@ -570,11 +596,15 @@ private fun HalfPage(
         contentScale = ContentScale.Fit,
         onState = { state ->
             onLoading(state is AsyncImagePainter.State.Loading)
-            state.aspectRatio()?.let { aspect = it }
+            state.aspectRatio()?.let {
+                aspect = it
+                if (it <= 1f) onPortrait()
+            }
         },
         modifier = Modifier
             .fillMaxSize()
             .testTag(ReaderTags.halfTag(page, showRight))
+            .graphicsLayer { alpha = if (aspect > 1f) 1f else 0f }
             .clipToBounds()
             .layout { measurable, constraints ->
                 val width = constraints.maxWidth
@@ -752,7 +782,7 @@ private fun fitModeDescription(mode: FitMode, spreadEnabled: Boolean): String? =
     mode == FitMode.WIDTH -> null
     spreadEnabled -> "見開き表示中は横幅に合わせて表示します。"
     mode == FitMode.HEIGHT -> "縦いっぱいに表示します。はみ出した左右はスワイプで動かせます。"
-    else -> "ページを左右に分け、半分ずつ 1 ページとして送ります。"
+    else -> "横長のページを左右に分け、半分ずつ 1 ページとして送ります。縦長のページは縦幅に合わせて表示します。"
 }
 
 private fun tapActionLabel(action: TapAction): String = when (action) {

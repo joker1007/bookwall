@@ -8,7 +8,10 @@ enum class FitMode {
     /** The page fills the height; the overflowing width is panned by swiping. */
     HEIGHT,
 
-    /** The page is split down the middle and each half is shown as a page of its own. */
+    /**
+     * A landscape page is split down the middle and each half is shown as a page
+     * of its own. Portrait pages are shown whole, as in [HEIGHT].
+     */
     HALF,
     ;
 

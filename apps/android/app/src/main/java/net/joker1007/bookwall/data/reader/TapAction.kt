@@ -81,25 +81,28 @@ fun tapTargetPage(
 }
 
 /**
- * The slot a tap [action] moves to among [buildHalfSlots]. Plain next/previous
- * step one half; the "single" and "continuous" actions step whole pages and
- * land on the first half. Returns null when the action does not move pages.
+ * The slot a tap [action] moves to among [slots] (see [buildHalfSlots]). Plain
+ * next/previous step one slot; the "single" and "continuous" actions step whole
+ * pages and land on the page's first slot. Returns null when the action does
+ * not move pages.
  */
 fun halfTapTargetSlot(
     action: TapAction,
     currentSlot: Int,
-    slotCount: Int,
+    slots: List<HalfSlot>,
     continuousStep: Int = CONTINUOUS_PAGE_STEP,
 ): Int? {
-    val page = currentSlot / 2
+    val page = slots.getOrNull(currentSlot)?.page ?: return null
+    fun firstSlotOf(target: Int): Int =
+        slots.indexOfFirst { it.page >= target.coerceAtLeast(0) }.let { if (it < 0) slots.lastIndex else it }
     val target = when (action) {
         TapAction.NEXT -> currentSlot + 1
         TapAction.PREVIOUS -> currentSlot - 1
-        TapAction.NEXT_SINGLE -> (page + 1) * 2
-        TapAction.PREVIOUS_SINGLE -> (page - 1) * 2
-        TapAction.NEXT_CONTINUOUS -> (page + continuousStep) * 2
-        TapAction.PREVIOUS_CONTINUOUS -> (page - continuousStep) * 2
+        TapAction.NEXT_SINGLE -> firstSlotOf(page + 1)
+        TapAction.PREVIOUS_SINGLE -> firstSlotOf(page - 1)
+        TapAction.NEXT_CONTINUOUS -> firstSlotOf(page + continuousStep)
+        TapAction.PREVIOUS_CONTINUOUS -> firstSlotOf(page - continuousStep)
         TapAction.TOGGLE_MENU, TapAction.NONE -> return null
     }
-    return target.coerceIn(0, (slotCount - 1).coerceAtLeast(0))
+    return target.coerceIn(0, slots.lastIndex)
 }
