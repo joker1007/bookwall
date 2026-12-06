@@ -5,16 +5,20 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.ImageLoader
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import net.joker1007.bookwall.data.cache.BookCacheRepository
 import net.joker1007.bookwall.data.db.CachedBookEntity
 import net.joker1007.bookwall.data.epub.EpubProgressRepository
+import net.joker1007.bookwall.data.opds.BookActionsRepository
 import net.joker1007.bookwall.data.opds.FeedResult
 import net.joker1007.bookwall.data.opds.OpdsEntry
 import net.joker1007.bookwall.data.opds.OpdsFacet
@@ -58,8 +62,19 @@ data class CatalogUiState(
     val sortDirection: SortDirection = SortDirection.ASC,
     val filterQuery: String = "",
     val facets: List<OpdsFacet> = emptyList(),
+    /** Bookwall-only bulk actions; false for other OPDS servers. */
+    val canFavorite: Boolean = false,
+    val canCollect: Boolean = false,
 ) {
     val hasActiveFacet: Boolean get() = facets.any { it.active }
+}
+
+data class BookCollection(val title: String, val url: String)
+
+sealed interface CollectionPickerState {
+    data object Loading : CollectionPickerState
+    data class Loaded(val collections: List<BookCollection>) : CollectionPickerState
+    data object Failed : CollectionPickerState
 }
 
 @HiltViewModel
@@ -70,6 +85,7 @@ class CatalogViewModel @Inject constructor(
     private val readerStateRepository: ReaderStateRepository,
     private val epubProgressRepository: EpubProgressRepository,
     private val bookCacheRepository: BookCacheRepository,
+    private val bookActionsRepository: BookActionsRepository,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -98,7 +114,19 @@ class CatalogViewModel @Inject constructor(
         bookCacheRepository.observe(serverId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
+    /** Entry ids of the books picked in selection mode; null outside it. */
+    private val _selection = MutableStateFlow<Set<String>?>(null)
+    val selection: StateFlow<Set<String>?> = _selection.asStateFlow()
+
+    private val _collectionPicker = MutableStateFlow<CollectionPickerState?>(null)
+    val collectionPicker: StateFlow<CollectionPickerState?> = _collectionPicker.asStateFlow()
+
+    private val _messages = Channel<String>(Channel.BUFFERED)
+    val messages: Flow<String> = _messages.receiveAsFlow()
+
     private var server: OpdsServer? = null
+    private var favoritesUrl: String? = null
+    private var collectionsUrl: String? = null
 
     // Full, unfiltered entries from the current feed; the displayed lists in
     // CatalogUiState are derived from these by applying sort + filter.
@@ -152,6 +180,102 @@ class CatalogViewModel @Inject constructor(
     fun removeCache(book: OpdsEntry.Book) {
         val bookId = book.numericId ?: return
         viewModelScope.launch { bookCacheRepository.delete(serverId, bookId) }
+    }
+
+    fun startSelection(book: OpdsEntry.Book) = _selection.update { it ?: setOf(book.id) }
+
+    fun toggleSelection(book: OpdsEntry.Book) =
+        _selection.update { selected -> selected?.let { if (book.id in it) it - book.id else it + book.id } }
+
+    fun selectAll() {
+        _selection.value = _state.value.books.map { it.id }.toSet()
+    }
+
+    fun clearSelection() {
+        _selection.value = null
+        _collectionPicker.value = null
+    }
+
+    fun downloadSelected() {
+        val srv = server ?: return
+        val cached = cacheStates.value
+        val targets = selectedBooks().filter { book ->
+            book.acquisitionHref != null && book.numericId?.let { it !in cached } == true
+        }
+        clearSelection()
+        viewModelScope.launch {
+            targets.forEach { bookCacheRepository.enqueue(srv, it) }
+            _messages.send(
+                if (targets.isEmpty()) "ダウンロードできる書籍がありません" else "${targets.size} 件をダウンロードキューに追加しました",
+            )
+        }
+    }
+
+    fun removeSelectedCache() {
+        val cached = cacheStates.value
+        val bookIds = selectedBooks().mapNotNull { it.numericId }.filter { it in cached }
+        clearSelection()
+        viewModelScope.launch {
+            bookIds.forEach { bookCacheRepository.delete(serverId, it) }
+            _messages.send("${bookIds.size} 件のキャッシュを削除しました")
+        }
+    }
+
+    fun favoriteSelected() {
+        val srv = server ?: return
+        val url = favoritesUrl ?: return
+        val bookIds = selectedBooks().mapNotNull { it.numericId }
+        viewModelScope.launch {
+            if (bookActionsRepository.addFavorites(srv, url, bookIds)) {
+                clearSelection()
+                _messages.send("${bookIds.size} 件をお気に入りに追加しました")
+            } else {
+                _messages.send("お気に入りに追加できませんでした")
+            }
+        }
+    }
+
+    fun openCollectionPicker() {
+        val srv = server ?: return
+        val url = collectionsUrl ?: return
+        _collectionPicker.value = CollectionPickerState.Loading
+        viewModelScope.launch {
+            val result = opdsRepository.fetchFeed(srv, url)
+            // Ignore the answer if the picker was closed meanwhile.
+            if (_collectionPicker.value == null) return@launch
+            _collectionPicker.value = if (result is FeedResult.Success) {
+                CollectionPickerState.Loaded(
+                    result.feed.entries.filterIsInstance<OpdsEntry.Navigation>().mapNotNull { entry ->
+                        resolveOpdsHref(srv.baseUrl, entry.href)?.let { BookCollection(entry.title, it) }
+                    },
+                )
+            } else {
+                CollectionPickerState.Failed
+            }
+        }
+    }
+
+    fun dismissCollectionPicker() {
+        _collectionPicker.value = null
+    }
+
+    fun addSelectedToCollection(collection: BookCollection) {
+        val srv = server ?: return
+        val bookIds = selectedBooks().mapNotNull { it.numericId }
+        _collectionPicker.value = null
+        viewModelScope.launch {
+            if (bookActionsRepository.addToCollection(srv, collection.url, bookIds)) {
+                clearSelection()
+                _messages.send("${bookIds.size} 件を「${collection.title}」に追加しました")
+            } else {
+                _messages.send("コレクションに追加できませんでした")
+            }
+        }
+    }
+
+    private fun selectedBooks(): List<OpdsEntry.Book> {
+        val selected = _selection.value.orEmpty()
+        return sourceBooks.filter { it.id in selected }
     }
 
     /** Resolves an OPDS href (relative or absolute) against the active server. */
@@ -230,8 +354,14 @@ class CatalogViewModel @Inject constructor(
     private fun CatalogUiState.applyFeed(feed: OpdsFeed): CatalogUiState {
         sourceNav = feed.entries.filterIsInstance<OpdsEntry.Navigation>()
         sourceBooks = feed.entries.filterIsInstance<OpdsEntry.Book>()
+        val base = server?.baseUrl
+        favoritesUrl = feed.favoritesHref?.let { href -> base?.let { resolveOpdsHref(it, href) } }
+        collectionsUrl = feed.collectionsHref?.let { href -> base?.let { resolveOpdsHref(it, href) } }
+        clearSelection()
         // A facet reload replaces the entry set, so drop any in-progress local filter.
         return copy(
+            canFavorite = favoritesUrl != null,
+            canCollect = collectionsUrl != null,
             loading = false,
             error = null,
             title = feed.title,

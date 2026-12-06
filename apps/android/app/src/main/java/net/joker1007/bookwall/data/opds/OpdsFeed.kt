@@ -12,6 +12,10 @@ data class OpdsFeed(
      * advertised on the root feed. Null for non-Bookwall feeds.
      */
     val progressSyncTemplate: String? = null,
+    /** Bookwall bulk-favorite endpoint, advertised on acquisition feeds. */
+    val favoritesHref: String? = null,
+    /** Bookwall collections navigation feed, advertised on acquisition feeds. */
+    val collectionsHref: String? = null,
 ) {
     val isAcquisition: Boolean get() = entries.any { it is OpdsEntry.Book }
 }
