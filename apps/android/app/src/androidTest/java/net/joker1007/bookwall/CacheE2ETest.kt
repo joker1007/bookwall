@@ -18,6 +18,7 @@ import net.joker1007.bookwall.feature.downloads.DownloadsTags
 import net.joker1007.bookwall.feature.reader.ReaderTags
 import net.joker1007.bookwall.feature.servers.ServersScreenTags
 import net.joker1007.bookwall.robot.onCatalogScreen
+import net.joker1007.bookwall.robot.onDownloadsScreen
 import net.joker1007.bookwall.robot.onServersScreen
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.RecordedRequest
@@ -41,9 +42,9 @@ class CacheE2ETest : OpdsE2eTest() {
 
     override fun respond(request: RecordedRequest): MockResponse = when {
         request.path == "/opds" -> feed(FEED)
-        request.path == "/opds/books/1/file.cbz" ->
+        CBZ_PATH.matches(request.path!!) ->
             MockResponse().setResponseCode(200).setBody(Buffer().write(cbzBytes()))
-        request.path!!.startsWith("/opds/books/1/pages/") -> png()
+        PAGE_PATH.containsMatchIn(request.path!!) -> png()
         else -> notFound()
     }
 
@@ -113,6 +114,50 @@ class CacheE2ETest : OpdsE2eTest() {
     }
 
     @Test
+    fun deletesSelectedBooksTogether() {
+        openCatalog(SERVER_NAME, awaitEntry = BOOK_TITLE)
+        download(BOOK_TITLE)
+        download(SECOND_BOOK_TITLE)
+
+        composeRule.onCatalogScreen { openDownloads() }
+        waitForText(SECOND_BOOK_TITLE)
+        composeRule.onDownloadsScreen {
+            longPressBook(BOOK_TITLE)
+            assertSelectionCount(1)
+            assertBookSelected(BOOK_TITLE, true)
+            assertBookSelected(SECOND_BOOK_TITLE, false)
+
+            tapBook(SECOND_BOOK_TITLE)
+            assertSelectionCount(2)
+
+            tapBook(BOOK_TITLE)
+            assertSelectionCount(1)
+            selectAll()
+            assertSelectionCount(2)
+
+            deleteSelected()
+        }
+        waitForTag(DownloadsTags.EMPTY_MESSAGE)
+    }
+
+    @Test
+    fun backLeavesSelectionModeBeforeTheScreen() {
+        openCatalog(SERVER_NAME, awaitEntry = BOOK_TITLE)
+        download(BOOK_TITLE)
+
+        composeRule.onCatalogScreen { openDownloads() }
+        waitForText(BOOK_TITLE)
+        composeRule.onDownloadsScreen {
+            startSelection()
+            assertSelectionCount(0)
+        }
+
+        Espresso.pressBack()
+        waitForTag(DownloadsTags.SELECT_BUTTON)
+        composeRule.onDownloadsScreen { assertDisplayed() }
+    }
+
+    @Test
     fun autoCachesTheBookOpenedInTheReader() {
         openCatalog(SERVER_NAME, awaitEntry = BOOK_TITLE)
 
@@ -137,6 +182,14 @@ class CacheE2ETest : OpdsE2eTest() {
         assertTrue(cancelNotificationText()!!.contains("「$BOOK_TITLE」"))
         // The book is no longer queued, so the detail sheet offers the download again.
         waitForTag(BookDetailTags.DOWNLOAD_BUTTON)
+    }
+
+    private fun download(title: String) {
+        openBookDetail(title, awaitTag = BookDetailTags.DOWNLOAD_BUTTON)
+        composeRule.onNodeWithTag(BookDetailTags.DOWNLOAD_BUTTON).performClick()
+        waitForTag(BookDetailTags.DELETE_CACHE_BUTTON, DOWNLOAD_TIMEOUT)
+        Espresso.pressBack()
+        composeRule.waitForIdle()
     }
 
     private fun useMeteredNetwork() {
@@ -168,6 +221,9 @@ class CacheE2ETest : OpdsE2eTest() {
     private companion object {
         const val SERVER_NAME = "Cache E2E"
         const val BOOK_TITLE = "Cache Book"
+        const val SECOND_BOOK_TITLE = "Second Book"
+        val CBZ_PATH = Regex("/opds/books/[12]/file\\.cbz")
+        val PAGE_PATH = Regex("^/opds/books/[12]/pages/")
         const val DOWNLOAD_TIMEOUT = 30_000L
         const val NETWORK_TIMEOUT = 20_000L
 
@@ -199,6 +255,15 @@ class CacheE2ETest : OpdsE2eTest() {
                       href="/opds/books/1/file.cbz" type="application/x-cbz" length="1024"/>
                 <pse:link rel="http://vaemendis.net/opds-pse/stream"
                           href="/opds/books/1/pages/{pageNumber}" type="image/jpeg"
+                          pse:count="2"/>
+              </entry>
+              <entry>
+                <title>Second Book</title>
+                <id>urn:bookwall:book:2</id>
+                <link rel="http://opds-spec.org/acquisition"
+                      href="/opds/books/2/file.cbz" type="application/x-cbz" length="1024"/>
+                <pse:link rel="http://vaemendis.net/opds-pse/stream"
+                          href="/opds/books/2/pages/{pageNumber}" type="image/jpeg"
                           pse:count="2"/>
               </entry>
             </feed>
