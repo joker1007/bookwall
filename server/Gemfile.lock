@@ -198,7 +198,7 @@ GEM
       strscan (>= 3.1.2)
     i18n (1.15.2)
       concurrent-ruby (~> 1.0)
-    image_processing (2.3.0)
+    image_processing (2.3.1)
     io-console (0.9.5)
     io-endpoint (0.19.0)
       openssl (>= 3.3.0)
@@ -590,7 +590,7 @@ CHECKSUMS
   globalid (1.4.0) sha256=037f12fbf1d9d7a014d501c2d5c77356fd4ddd96d7a7991d6700bba96706f427
   hexapdf (1.11.2) sha256=c69ea394cc1c4b291ee17cbf2707956ad975948db4f9cf7b9d9d3bfca87b5f1c
   i18n (1.15.2) sha256=00f9eb62412fe593b2a65a97daa75300d37abb8f7202ec748e94b6d46a9dd1b5
-  image_processing (2.3.0) sha256=f37f21b954a5d956d1f8791f3247a0d8031a66442d7afb592504c68b6f9fdfb7
+  image_processing (2.3.1) sha256=e945d18561dfef020ab4e8c1b672bd682642581313605db91332b95f2c7d5f74
   io-console (0.9.5) sha256=83dd9bbf4c4680416629245b39cd4212eb5f4d9a4ea91804870c1f6b846414d5
   io-endpoint (0.19.0) sha256=547aaefe9a78bc57fe25f9f7661b460395ebdfda506f70fdf4cc71d2ae5ca578
   io-event (1.22.3) sha256=1b12f144898bd36b689ee1e0898750fc04adf039188c7e24a05f21fa63cc6adb
