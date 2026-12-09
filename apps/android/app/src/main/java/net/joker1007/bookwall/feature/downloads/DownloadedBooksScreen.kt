@@ -48,6 +48,8 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import net.joker1007.bookwall.data.db.CachedBookEntity
 import net.joker1007.bookwall.data.db.CachedBookStatus
+import androidx.compose.foundation.lazy.rememberLazyListState
+import net.joker1007.bookwall.ui.fastscroll.FastScroller
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -127,34 +129,42 @@ fun DownloadedBooksScreen(
                 )
             }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .testTag(DownloadsTags.LIST),
-                contentPadding = PaddingValues(vertical = 8.dp),
-            ) {
-                sections.forEach { section ->
-                    item(key = "server_${section.serverId}") {
-                        Text(
-                            text = section.serverName,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
-                    }
-                    items(section.books, key = { "${it.entity.serverId}_${it.entity.bookId}" }) { book ->
-                        val key = book.entity.key
-                        DownloadedBookRow(
-                            book = book,
-                            selected = selection?.contains(key),
-                            onClick = { onOpenBook(book.entity) },
-                            onLongClick = { viewModel.startSelection(key) },
-                            onToggle = { viewModel.toggleSelection(key) },
-                            onDelete = { pendingDelete = book.entity },
-                        )
+            val listState = rememberLazyListState()
+            // One entry per list item: a section header, then its books.
+            val serverNames = remember(sections) {
+                sections.flatMap { section -> List(section.books.size + 1) { section.serverName } }
+            }
+            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag(DownloadsTags.LIST),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                ) {
+                    sections.forEach { section ->
+                        item(key = "server_${section.serverId}") {
+                            Text(
+                                text = section.serverName,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                        items(section.books, key = { "${it.entity.serverId}_${it.entity.bookId}" }) { book ->
+                            val key = book.entity.key
+                            DownloadedBookRow(
+                                book = book,
+                                selected = selection?.contains(key),
+                                onClick = { onOpenBook(book.entity) },
+                                onLongClick = { viewModel.startSelection(key) },
+                                onToggle = { viewModel.toggleSelection(key) },
+                                onDelete = { pendingDelete = book.entity },
+                            )
+                        }
                     }
                 }
+                FastScroller(listState, modifier = Modifier.align(Alignment.CenterEnd)) { serverNames.getOrNull(it) }
             }
         }
     }

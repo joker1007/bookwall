@@ -90,6 +90,8 @@ import net.joker1007.bookwall.data.db.CachedBookStatus
 import net.joker1007.bookwall.data.opds.OpdsEntry
 import net.joker1007.bookwall.data.opds.OpdsFacet
 import net.joker1007.bookwall.data.opds.numericId
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import net.joker1007.bookwall.ui.fastscroll.FastScroller
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -464,29 +466,41 @@ private fun CatalogContent(
     onBookLongClick: (OpdsEntry.Book) -> Unit,
 ) {
     val columns = if (state.viewMode == ViewMode.GRID) GridCells.Adaptive(120.dp) else GridCells.Fixed(1)
-    LazyVerticalGrid(
-        columns = columns,
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag(CatalogTags.LIST),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        items(state.navEntries, key = { it.id }) { entry ->
-            if (state.viewMode == ViewMode.GRID) {
-                NavGridCell(entry, imageLoader, resolve, onOpenFeed)
-            } else {
-                NavListRow(entry, imageLoader, resolve, onOpenFeed)
+    val gridState = rememberLazyGridState()
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            columns = columns,
+            state = gridState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag(CatalogTags.LIST),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(state.navEntries, key = { it.id }) { entry ->
+                if (state.viewMode == ViewMode.GRID) {
+                    NavGridCell(entry, imageLoader, resolve, onOpenFeed)
+                } else {
+                    NavListRow(entry, imageLoader, resolve, onOpenFeed)
+                }
+            }
+            items(state.books, key = { it.id }) { book ->
+                val cache = book.numericId?.let { cacheStates[it] }
+                val selected = selection?.contains(book.id)
+                if (state.viewMode == ViewMode.GRID) {
+                    BookGridCell(book, cache, imageLoader, resolve, selected, onBookClick, onBookLongClick)
+                } else {
+                    BookListRow(book, cache, imageLoader, resolve, selected, onBookClick, onBookLongClick)
+                }
             }
         }
-        items(state.books, key = { it.id }) { book ->
-            val cache = book.numericId?.let { cacheStates[it] }
-            val selected = selection?.contains(book.id)
-            if (state.viewMode == ViewMode.GRID) {
-                BookGridCell(book, cache, imageLoader, resolve, selected, onBookClick, onBookLongClick)
+        FastScroller(gridState, modifier = Modifier.align(Alignment.CenterEnd)) { index ->
+            val nav = state.navEntries.getOrNull(index)
+            if (nav != null) {
+                initialOf(nav.title)
             } else {
-                BookListRow(book, cache, imageLoader, resolve, selected, onBookClick, onBookLongClick)
+                state.books.getOrNull(index - state.navEntries.size)?.let { fastScrollLabel(it, state.sort) }
             }
         }
     }
