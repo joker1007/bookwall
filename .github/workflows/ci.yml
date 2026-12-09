@@ -156,7 +156,7 @@ jobs:
           java-version: 25
 
       # Accepts the SDK licenses so AGP can auto-download the compileSdk
-      # platform (android-36.1) and build-tools that the runner image lacks.
+      # platform and build-tools that the runner image lacks.
       - uses: android-actions/setup-android@v4
 
       - uses: gradle/actions/setup-gradle@v6

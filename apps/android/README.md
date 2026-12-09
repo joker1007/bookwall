@@ -16,7 +16,7 @@ Bookwall サーバーの OPDS フィードを参照し、CBZ / EPUB / PDF / 画�
 ## ビルド要件
 
 - JDK 21(Gradle daemon)/ AGP 9.2.1 / Gradle 9.4.1
-- Android SDK: compileSdk 36.1 / minSdk 34 / targetSdk 36
+- Android SDK: compileSdk 37.2 / build-tools 37.0.0 / minSdk 34 / targetSdk 36
 - AGP 9 のビルトイン Kotlin を利用(`org.jetbrains.kotlin.android` は適用しない)
 - `gradle.properties` の `android.disallowKotlinSourceSets=false` は KSP + ビルトイン Kotlin の併用フラグ
 
