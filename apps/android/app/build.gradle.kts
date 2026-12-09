@@ -8,8 +8,11 @@ plugins {
 android {
     namespace = "net.joker1007.bookwall"
     compileSdk {
-        version = release(37)
+        version = release(37) {
+            minorApiLevel = 2
+        }
     }
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "net.joker1007.bookwall"
