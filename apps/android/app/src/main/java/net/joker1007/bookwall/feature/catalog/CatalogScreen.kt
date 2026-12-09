@@ -92,6 +92,7 @@ import net.joker1007.bookwall.data.opds.OpdsFacet
 import net.joker1007.bookwall.data.opds.numericId
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import net.joker1007.bookwall.ui.fastscroll.FastScroller
+import net.joker1007.bookwall.ui.fastscroll.initialOf
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

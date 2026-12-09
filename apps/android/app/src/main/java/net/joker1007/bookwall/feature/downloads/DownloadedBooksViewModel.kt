@@ -21,19 +21,14 @@ data class DownloadedBookUi(
     val entity: CachedBookEntity,
     /** Locally saved thumbnail, or null when none was downloaded. */
     val thumbnail: File?,
+    val serverName: String,
 )
 
 data class DownloadedBookKey(val serverId: Long, val bookId: Long)
 
 val CachedBookEntity.key: DownloadedBookKey get() = DownloadedBookKey(serverId, bookId)
 
-data class DownloadedSection(
-    val serverId: Long,
-    val serverName: String,
-    val books: List<DownloadedBookUi>,
-)
-
-/** Lists cached books grouped by server. Works fully offline from local rows. */
+/** Lists cached books from every server by title. Works fully offline from local rows. */
 @HiltViewModel
 class DownloadedBooksViewModel @Inject constructor(
     private val bookCacheRepository: BookCacheRepository,
@@ -41,31 +36,26 @@ class DownloadedBooksViewModel @Inject constructor(
     serverRepository: ServerRepository,
 ) : ViewModel() {
 
-    val sections: StateFlow<List<DownloadedSection>> =
+    val books: StateFlow<List<DownloadedBookUi>> =
         combine(bookCacheRepository.observeAll(), serverRepository.observeServers()) { rows, servers ->
             val namesById = servers.associate { it.id to it.name }
-            rows.groupBy { it.serverId }.map { (serverId, books) ->
-                DownloadedSection(
-                    serverId = serverId,
-                    serverName = namesById[serverId] ?: "サーバー $serverId",
-                    books = books.map { row ->
-                        DownloadedBookUi(
-                            entity = row,
-                            thumbnail = row.thumbnailFileName
-                                ?.let { fileStore.fileFor(it) }
-                                ?.takeIf { it.exists() },
-                        )
-                    },
+            rows.map { row ->
+                DownloadedBookUi(
+                    entity = row,
+                    thumbnail = row.thumbnailFileName
+                        ?.let { fileStore.fileFor(it) }
+                        ?.takeIf { it.exists() },
+                    serverName = namesById[row.serverId] ?: "サーバー ${row.serverId}",
                 )
-            }.sortedBy { it.serverName.lowercase() }
+            }.sortedWith(compareBy({ it.entity.title.lowercase() }, { it.serverName.lowercase() }))
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val selectedKeys = MutableStateFlow<Set<DownloadedBookKey>?>(null)
 
     /** Null outside selection mode. Books that disappeared meanwhile are dropped. */
     val selection: StateFlow<Set<DownloadedBookKey>?> =
-        combine(selectedKeys, sections) { selected, current ->
-            selected?.intersect(current.flatMap { section -> section.books.map { it.entity.key } }.toSet())
+        combine(selectedKeys, books) { selected, current ->
+            selected?.intersect(current.map { it.entity.key }.toSet())
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun startSelection(initial: DownloadedBookKey? = null) {
@@ -77,7 +67,7 @@ class DownloadedBooksViewModel @Inject constructor(
     }
 
     fun selectAll() {
-        selectedKeys.value = sections.value.flatMap { section -> section.books.map { it.entity.key } }.toSet()
+        selectedKeys.value = books.value.map { it.entity.key }.toSet()
     }
 
     fun clearSelection() {

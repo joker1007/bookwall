@@ -1,6 +1,7 @@
 package net.joker1007.bookwall.feature.catalog
 
 import net.joker1007.bookwall.data.opds.OpdsEntry
+import net.joker1007.bookwall.ui.fastscroll.initialOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

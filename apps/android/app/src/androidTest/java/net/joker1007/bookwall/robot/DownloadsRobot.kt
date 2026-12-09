@@ -1,5 +1,7 @@
 package net.joker1007.bookwall.robot
 
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -17,6 +19,10 @@ class DownloadsRobot(composeRule: ComposeTestRule) : ComposeRobot(composeRule) {
 
     fun assertDisplayed() = apply {
         composeRule.onNodeWithTag(DownloadsTags.ROOT).assertIsDisplayed()
+    }
+
+    fun assertBooksFromServer(serverName: String, count: Int) = apply {
+        composeRule.onAllNodesWithText(serverName).assertCountEquals(count)
     }
 
     fun longPressBook(title: String) = apply {

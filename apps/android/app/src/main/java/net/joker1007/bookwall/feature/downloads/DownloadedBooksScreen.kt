@@ -50,6 +50,7 @@ import net.joker1007.bookwall.data.db.CachedBookEntity
 import net.joker1007.bookwall.data.db.CachedBookStatus
 import androidx.compose.foundation.lazy.rememberLazyListState
 import net.joker1007.bookwall.ui.fastscroll.FastScroller
+import net.joker1007.bookwall.ui.fastscroll.initialOf
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,7 +59,7 @@ fun DownloadedBooksScreen(
     onBack: () -> Unit,
     viewModel: DownloadedBooksViewModel = hiltViewModel(),
 ) {
-    val sections by viewModel.sections.collectAsState()
+    val books by viewModel.books.collectAsState()
     val selection by viewModel.selection.collectAsState()
     var pendingDelete by remember { mutableStateOf<CachedBookEntity?>(null) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
@@ -78,7 +79,7 @@ fun DownloadedBooksScreen(
                         }
                     },
                     actions = {
-                        if (sections.isNotEmpty()) {
+                        if (books.isNotEmpty()) {
                             IconButton(
                                 onClick = { viewModel.startSelection() },
                                 modifier = Modifier.testTag(DownloadsTags.SELECT_BUTTON),
@@ -115,7 +116,7 @@ fun DownloadedBooksScreen(
             }
         },
     ) { padding ->
-        if (sections.isEmpty()) {
+        if (books.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -130,10 +131,6 @@ fun DownloadedBooksScreen(
             }
         } else {
             val listState = rememberLazyListState()
-            // One entry per list item: a section header, then its books.
-            val serverNames = remember(sections) {
-                sections.flatMap { section -> List(section.books.size + 1) { section.serverName } }
-            }
             Box(modifier = Modifier.fillMaxSize().padding(padding)) {
                 LazyColumn(
                     state = listState,
@@ -142,29 +139,21 @@ fun DownloadedBooksScreen(
                         .testTag(DownloadsTags.LIST),
                     contentPadding = PaddingValues(vertical = 8.dp),
                 ) {
-                    sections.forEach { section ->
-                        item(key = "server_${section.serverId}") {
-                            Text(
-                                text = section.serverName,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                        }
-                        items(section.books, key = { "${it.entity.serverId}_${it.entity.bookId}" }) { book ->
-                            val key = book.entity.key
-                            DownloadedBookRow(
-                                book = book,
-                                selected = selection?.contains(key),
-                                onClick = { onOpenBook(book.entity) },
-                                onLongClick = { viewModel.startSelection(key) },
-                                onToggle = { viewModel.toggleSelection(key) },
-                                onDelete = { pendingDelete = book.entity },
-                            )
-                        }
+                    items(books, key = { "${it.entity.serverId}_${it.entity.bookId}" }) { book ->
+                        val key = book.entity.key
+                        DownloadedBookRow(
+                            book = book,
+                            selected = selection?.contains(key),
+                            onClick = { onOpenBook(book.entity) },
+                            onLongClick = { viewModel.startSelection(key) },
+                            onToggle = { viewModel.toggleSelection(key) },
+                            onDelete = { pendingDelete = book.entity },
+                        )
                     }
                 }
-                FastScroller(listState, modifier = Modifier.align(Alignment.CenterEnd)) { serverNames.getOrNull(it) }
+                FastScroller(listState, modifier = Modifier.align(Alignment.CenterEnd)) { index ->
+                    books.getOrNull(index)?.let { initialOf(it.entity.title) }
+                }
             }
         }
     }
@@ -276,6 +265,13 @@ private fun DownloadedBookRow(
                 text = statusLabel(entity),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = book.serverName,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (selected != null) {
