@@ -1,5 +1,6 @@
 package net.joker1007.bookwall.robot
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
@@ -17,7 +18,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import net.joker1007.bookwall.feature.catalog.CatalogTags
+import net.joker1007.bookwall.ui.fastscroll.FastScrollTags
 
 /** Robot driving the OPDS catalog browse screen. */
 class CatalogRobot(composeRule: ComposeTestRule) : ComposeRobot(composeRule) {
@@ -113,10 +116,38 @@ class CatalogRobot(composeRule: ComposeTestRule) : ComposeRobot(composeRule) {
         composeRule.onNodeWithTag(CatalogTags.SELECTION_REMOVE_CACHE_CONFIRM).performClick()
     }
 
+    fun scrollListDown() = apply {
+        composeRule.onNodeWithTag(CatalogTags.LIST).performTouchInput { swipeUp() }
+    }
+
+    fun assertFastScrollThumbAbsent() = apply {
+        composeRule.onAllNodesWithTag(FastScrollTags.THUMB).assertCountEquals(0)
+    }
+
+    /** Grabs the thumb and moves it by [fraction] of the list height, keeping the finger down. */
+    fun holdFastScrollThumb(fraction: Float) = apply {
+        val listHeight = composeRule.onNodeWithTag(CatalogTags.LIST).fetchSemanticsNode().size.height
+        composeRule.onNodeWithTag(FastScrollTags.THUMB).performTouchInput {
+            down(center)
+            repeat(DRAG_STEPS) { moveBy(Offset(0f, listHeight * fraction / DRAG_STEPS)) }
+        }
+        composeRule.waitForIdle()
+    }
+
+    fun releaseFastScrollThumb() = apply {
+        composeRule.onNodeWithTag(FastScrollTags.THUMB).performTouchInput { up() }
+    }
+
+    fun assertFastScrollLabel(text: String) = apply {
+        composeRule.onNodeWithTag(FastScrollTags.LABEL).assertTextEquals(text)
+    }
+
     fun clearFacets() = apply {
         composeRule.onNodeWithTag(CatalogTags.FACET_CLEAR).performClick()
     }
 }
+
+private const val DRAG_STEPS = 10
 
 fun ComposeTestRule.onCatalogScreen(block: CatalogRobot.() -> Unit): CatalogRobot =
     CatalogRobot(this).apply(block)

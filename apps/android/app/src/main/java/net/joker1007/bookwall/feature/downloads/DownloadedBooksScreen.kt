@@ -48,6 +48,9 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import net.joker1007.bookwall.data.db.CachedBookEntity
 import net.joker1007.bookwall.data.db.CachedBookStatus
+import androidx.compose.foundation.lazy.rememberLazyListState
+import net.joker1007.bookwall.ui.fastscroll.FastScroller
+import net.joker1007.bookwall.ui.fastscroll.initialOf
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -56,7 +59,7 @@ fun DownloadedBooksScreen(
     onBack: () -> Unit,
     viewModel: DownloadedBooksViewModel = hiltViewModel(),
 ) {
-    val sections by viewModel.sections.collectAsState()
+    val books by viewModel.books.collectAsState()
     val selection by viewModel.selection.collectAsState()
     var pendingDelete by remember { mutableStateOf<CachedBookEntity?>(null) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
@@ -76,7 +79,7 @@ fun DownloadedBooksScreen(
                         }
                     },
                     actions = {
-                        if (sections.isNotEmpty()) {
+                        if (books.isNotEmpty()) {
                             IconButton(
                                 onClick = { viewModel.startSelection() },
                                 modifier = Modifier.testTag(DownloadsTags.SELECT_BUTTON),
@@ -113,7 +116,7 @@ fun DownloadedBooksScreen(
             }
         },
     ) { padding ->
-        if (sections.isEmpty()) {
+        if (books.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -127,23 +130,16 @@ fun DownloadedBooksScreen(
                 )
             }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .testTag(DownloadsTags.LIST),
-                contentPadding = PaddingValues(vertical = 8.dp),
-            ) {
-                sections.forEach { section ->
-                    item(key = "server_${section.serverId}") {
-                        Text(
-                            text = section.serverName,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
-                    }
-                    items(section.books, key = { "${it.entity.serverId}_${it.entity.bookId}" }) { book ->
+            val listState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag(DownloadsTags.LIST),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                ) {
+                    items(books, key = { "${it.entity.serverId}_${it.entity.bookId}" }) { book ->
                         val key = book.entity.key
                         DownloadedBookRow(
                             book = book,
@@ -154,6 +150,9 @@ fun DownloadedBooksScreen(
                             onDelete = { pendingDelete = book.entity },
                         )
                     }
+                }
+                FastScroller(listState, modifier = Modifier.align(Alignment.CenterEnd)) { index ->
+                    books.getOrNull(index)?.let { initialOf(it.entity.title) }
                 }
             }
         }
@@ -266,6 +265,13 @@ private fun DownloadedBookRow(
                 text = statusLabel(entity),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = book.serverName,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (selected != null) {

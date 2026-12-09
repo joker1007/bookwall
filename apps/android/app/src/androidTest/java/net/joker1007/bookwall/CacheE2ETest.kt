@@ -122,6 +122,7 @@ class CacheE2ETest : OpdsE2eTest() {
         composeRule.onCatalogScreen { openDownloads() }
         waitForText(SECOND_BOOK_TITLE)
         composeRule.onDownloadsScreen {
+            assertBooksFromServer(SERVER_NAME, count = 2)
             longPressBook(BOOK_TITLE)
             assertSelectionCount(1)
             assertBookSelected(BOOK_TITLE, true)
