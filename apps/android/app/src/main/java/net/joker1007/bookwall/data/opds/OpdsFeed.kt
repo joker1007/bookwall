@@ -16,6 +16,11 @@ data class OpdsFeed(
     val favoritesHref: String? = null,
     /** Bookwall collections navigation feed, advertised on acquisition feeds. */
     val collectionsHref: String? = null,
+    /**
+     * Bookwall progress of this feed's books as JSON, advertised on feeds
+     * asked for without it.
+     */
+    val progressHref: String? = null,
 ) {
     val isAcquisition: Boolean get() = entries.any { it is OpdsEntry.Book }
 }
