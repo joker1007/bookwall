@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 module Opds
-  # A digest of everything a user's OPDS feeds are built from. It changes
-  # whenever one of them could, so a feed built once is served again until then.
+  # A digest of everything a user's OPDS feeds are built from, their progress
+  # aside (see Opds::Progress). It changes whenever one of them could, so a
+  # feed built once is served again until then.
   class CatalogVersion
     # Sums over the rows of join tables without ids or timestamps: with the
     # count, they tell one set of rows from another of the same size.
@@ -41,7 +42,6 @@ module Opds
         stamp(collections),
         pairs(CollectionBook.where(collection_id: collections.select(:id)), COLLECTION_BOOKS),
         pairs(Favorite.where(user_id: user.id), FAVORITES),
-        stamp(ReadingProgress.where(user_id: user.id)),
         ActiveStorage::Attachment.where(record_type: "Book").pick(Arel.sql("COUNT(*)"), Arel.sql("MAX(id)")),
         ActiveStorage::VariantRecord.pick(Arel.sql("COUNT(*)"), Arel.sql("MAX(id)"))
       ]

@@ -4,7 +4,8 @@ module Opds
   class FeedsController < BaseController
     RECENT_READS_LIMIT = 20
 
-    before_action :serve_cached_feed
+    # Its order follows the progress, which the cache does not.
+    before_action :serve_cached_feed, except: :recent_reads
 
     def root
       helpers = view_context_helpers
@@ -216,13 +217,12 @@ module Opds
     end
 
     def render_acquisition_feed(title, id, self_url, books, facets: [])
-      progress = ReadingProgress.by_book_id_for(Current.user, books.map(&:id))
+      books = books.to_a
       xml = Opds::FeedBuilder.acquisition(
         title: title, id: id, self_url: self_url, books: books,
-        helpers: view_context_helpers, facets: facets,
-        reading_progress_by_book_id: progress
+        helpers: view_context_helpers, facets: facets
       )
-      render_feed(xml)
+      render_feed(xml, book_ids: books.map(&:id))
     end
   end
 end

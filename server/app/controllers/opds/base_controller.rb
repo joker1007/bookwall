@@ -36,34 +36,58 @@ module Opds
       render plain: "Unauthorized", status: :unauthorized
     end
 
-    def render_feed(xml)
-      render_compressed_xml(xml, Opds::ACQUISITION_MIME)
+    # Bookwall's own clients send it to have feeds without the progress, which
+    # they fetch on its own: such a feed changes only with the catalog.
+    PROGRESS_HEADER = "X-Bookwall-Progress"
+
+    def render_feed(xml, book_ids: [])
+      render_built(xml, Opds::ACQUISITION_MIME, book_ids)
     end
 
     def render_navigation(xml)
-      render_compressed_xml(xml, Opds::NAVIGATION_MIME)
+      render_built(xml, Opds::NAVIGATION_MIME, [])
     end
 
     # Serves the feed asked for from the cache while the catalog it was built
     # from stays the same; otherwise the action builds it and it is kept.
     def serve_cached_feed
       version = Opds::CatalogVersion.for(Current.user, library_ids: accessible_library_ids)
-      @feed_cache_key = ["opds", Current.user.id, request.path, request.query_parameters.sort, version]
-      response.set_header("Vary", "Accept-Encoding")
-      return unless stale?(etag: @feed_cache_key)
+      query = request.query_parameters.except("view").sort
+      @feed_cache_key = ["opds", Current.user.id, request.path, query, version]
+      vary_on_progress
+      return if separate_progress? && !stale?(etag: @feed_cache_key)
 
       cached = Rails.cache.read(@feed_cache_key)
-      send_xml(cached[:xml], cached[:content_type]) if cached
+      serve_feed(cached) if cached
     end
 
-    def render_compressed_xml(xml, content_type)
-      response.set_header("Vary", "Accept-Encoding")
-      if @feed_cache_key
-        Rails.cache.write(@feed_cache_key, {xml: xml, content_type: content_type})
-      elsif !stale?(etag: xml)
-        return
+    def render_built(xml, content_type, book_ids)
+      feed = {xml: xml, content_type: content_type, book_ids: book_ids}
+      Rails.cache.write(@feed_cache_key, feed) if @feed_cache_key
+      serve_feed(feed)
+    end
+
+    def serve_feed(feed)
+      vary_on_progress
+      if params[:view] == "progress"
+        progress = {progress: Opds::Progress.of_books(feed[:book_ids], Current.user)}
+        render json: progress if stale?(etag: progress)
+      elsif separate_progress?
+        xml = Opds::Progress.strip(feed[:xml])
+        # A cached feed was told fresh or stale by its cache key already.
+        send_xml(xml, feed[:content_type]) if @feed_cache_key || stale?(etag: xml)
+      else
+        xml = Opds::Progress.fill(feed[:xml], Current.user)
+        send_xml(xml, feed[:content_type]) if stale?(etag: xml)
       end
-      send_xml(xml, content_type)
+    end
+
+    def vary_on_progress
+      response.set_header("Vary", "Accept-Encoding, #{PROGRESS_HEADER}")
+    end
+
+    def separate_progress?
+      request.headers[PROGRESS_HEADER] == "separate" && params[:view] != "progress"
     end
 
     def send_xml(xml, content_type)

@@ -21,6 +21,9 @@ module Opds
     # to "<collection entry href>/books".
     FAVORITES_REL = "https://bookwall.joker1007.net/rel/favorites"
     COLLECTIONS_REL = "https://bookwall.joker1007.net/rel/collections"
+    # Advertised on acquisition feeds: the progress of the feed's books as JSON,
+    # for clients that ask for the feed without it (see Opds::BaseController).
+    PROGRESS_REL = "https://bookwall.joker1007.net/rel/progress"
 
     # Rails path helpers percent-encode `{`/`}`, so route through a URL-safe
     # sentinel and swap it back to keep the literal "{pageNumber}" PSE token.
@@ -66,7 +69,7 @@ module Opds
       }
     end
 
-    def self.acquisition(title:, id:, self_url:, books:, helpers:, facets: [], reading_progress_by_book_id: {})
+    def self.acquisition(title:, id:, self_url:, books:, helpers:, facets: [])
       build_feed do |xml|
         xml.title title
         xml.id_ id
@@ -74,6 +77,7 @@ module Opds
         xml.link(rel: "self", href: self_url, type: Opds::ACQUISITION_MIME)
         xml.link(rel: FAVORITES_REL, href: helpers.opds_favorites_path, type: "application/json")
         xml.link(rel: COLLECTIONS_REL, href: helpers.opds_collections_index_path, type: Opds::NAVIGATION_MIME)
+        xml.link(rel: PROGRESS_REL, href: progress_href(self_url), type: "application/json")
 
         facets.each { |facet| facet_link(xml, facet) }
 
@@ -122,7 +126,7 @@ module Opds
             end
 
             if pse_streamable?(book) && book.page_count.to_i > 0
-              xml.send(:"pse:link", pse_link_attrs(book, helpers, reading_progress_by_book_id[book.id]))
+              xml.send(:"pse:link", pse_link_attrs(book, helpers))
             end
           end
         end
@@ -172,19 +176,19 @@ module Opds
              .sub(PSE_TEMPLATE_SENTINEL, PSE_TEMPLATE_TOKEN)
     end
 
-    # pse:lastRead is 1-based per spec while current_page is 0-based, hence +1 (clamped).
-    def self.pse_link_attrs(book, helpers, progress)
-      attrs = {
+    def self.pse_link_attrs(book, helpers)
+      {
         rel: PSE_STREAM_REL,
         href: pse_stream_href(book, helpers),
         type: "image/jpeg",
-        "pse:count" => book.page_count
+        "pse:count" => book.page_count,
+        "pse:lastRead" => Opds::Progress.slot(book)
       }
-      if progress
-        attrs["pse:lastRead"] = [progress.current_page + 1, book.page_count].min
-        attrs["pse:lastReadDate"] = progress.last_read_at.utc.iso8601 if progress.last_read_at
-      end
-      attrs
+    end
+
+    def self.progress_href(self_url)
+      separator = self_url.include?("?") ? "&" : "?"
+      "#{self_url}#{separator}view=progress"
     end
 
     def self.book_language(book)

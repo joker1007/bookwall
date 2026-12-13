@@ -21,7 +21,7 @@ RSpec.describe "OPDS feed cache", type: :request do
   end
 
   before do
-    create(:book, library: library, title: "First", file_path: "first.cbz")
+    create(:book, library: library, title: "First", file_path: "first.cbz", page_count: 10)
     allow(Opds::FeedBuilder).to receive(:acquisition).and_call_original
   end
 
@@ -51,14 +51,99 @@ RSpec.describe "OPDS feed cache", type: :request do
     expect(titles).to eq(["Renamed"])
   end
 
-  it "builds the feed again once the user's progress moves" do
+  def last_read
+    link = Nokogiri::XML(response.body).at_xpath("//pse:link", "pse" => "http://vaemendis.net/opds-pse/ns")
+    link&.attribute_with_ns("lastRead", "http://vaemendis.net/opds-pse/ns")&.value
+  end
+
+  def read(book, page)
+    progress = ReadingProgress.find_or_initialize_by(user: user, book: book)
+    progress.update!(current_page: page, last_read_at: Time.current)
+  end
+
+  let(:separate) { headers.merge("X-Bookwall-Progress" => "separate") }
+
+  it "serves the progress in the cached feed as it is now" do
+    get "/opds/recent", headers: headers
+    expect(last_read).to be_nil
+
+    read(library.books.first, 4)
+    get "/opds/recent", headers: headers
+
+    expect(last_read).to eq("5")
+    expect(Opds::FeedBuilder).to have_received(:acquisition).once
+  end
+
+  it "builds the books read most recently every time, as they follow the progress" do
     get "/opds/recent-reads", headers: headers
     expect(titles).to be_empty
 
-    ReadingProgress.create!(user: user, book: library.books.first, current_page: 1, last_read_at: Time.current)
+    read(library.books.first, 1)
     get "/opds/recent-reads", headers: headers
 
     expect(titles).to eq(["First"])
+  end
+
+  describe "for clients that fetch the progress on its own" do
+    it "leaves the progress out and answers 304 once it moves" do
+      read(library.books.first, 2)
+      get "/opds/recent", headers: separate
+      expect(last_read).to be_nil
+      expect(response.headers["Vary"]).to include("X-Bookwall-Progress")
+      etag = response.headers["ETag"]
+
+      read(library.books.first, 3)
+      get "/opds/recent", headers: separate.merge("If-None-Match" => etag)
+
+      expect(response).to have_http_status(:not_modified)
+      expect(response.headers["Vary"]).to include("X-Bookwall-Progress")
+    end
+
+    it "gives the progress of the feed's books where the feed links" do
+      get "/opds/recent", headers: separate
+      href = Nokogiri::XML(response.body)
+        .at_xpath("//atom:feed/atom:link[@rel='https://bookwall.joker1007.net/rel/progress']", "atom" => "http://www.w3.org/2005/Atom")["href"]
+      expect(href).to eq("/opds/recent?view=progress")
+
+      book = library.books.first
+      read(book, 6)
+      get href, headers: separate
+
+      expect(response.parsed_body["progress"]).to contain_exactly(
+        hash_including("book_id" => book.id, "current_page" => 6)
+      )
+    end
+
+    it "gives the progress of only the books the feed's filters keep" do
+      tag = create(:tag, name: "manga")
+      tagged = create(:book, library: library, title: "Tagged", file_path: "tagged.cbz")
+      tagged.tags << tag
+      read(tagged, 1)
+      read(library.books.find_by!(title: "First"), 2)
+
+      get "/opds/libraries/#{library.id}", params: {tag_id: tag.id, view: "progress"}, headers: separate
+
+      expect(response.parsed_body["progress"].pluck("book_id")).to eq([tagged.id])
+    end
+
+    it "answers 304 for a feed's progress while its books' progress holds" do
+      tag = create(:tag, name: "manga")
+      tagged = create(:book, library: library, title: "Tagged", file_path: "tagged.cbz")
+      tagged.tags << tag
+      read(tagged, 1)
+      path = "/opds/libraries/#{library.id}?tag_id=#{tag.id}&view=progress"
+      get path, headers: separate
+      etag = response.headers["ETag"]
+
+      read(library.books.find_by!(title: "First"), 2)
+      get path, headers: separate.merge("If-None-Match" => etag)
+      expect(response).to have_http_status(:not_modified)
+
+      read(tagged, 3)
+      get path, headers: separate.merge("If-None-Match" => etag)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["progress"].pluck("current_page")).to eq([3])
+    end
   end
 
   it "keeps the feeds of each query apart" do
