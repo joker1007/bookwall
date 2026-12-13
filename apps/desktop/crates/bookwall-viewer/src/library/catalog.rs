@@ -183,10 +183,16 @@ pub(super) fn fetch_collections(catalog: &Catalog, url: &Url) -> Result<Vec<Coll
     Ok(collections.collect())
 }
 
-/// Decoded covers by URL, and which are on their way or cannot be had.
+/// Covers fetched at once. More would not come sooner from one server, and
+/// would hold back the covers in view behind those that are not.
+const COVER_FETCHES: usize = 8;
+
+/// Decoded covers by URL, and which are wanted, on their way or cannot be had.
 #[derive(Debug)]
 pub struct Covers {
     textures: PageCache<String, gdk::Texture>,
+    /// The covers to fetch, oldest request first, with the cells that show each.
+    waiting: Vec<(String, usize)>,
     loading: HashSet<String>,
     failed: HashSet<String>,
 }
@@ -195,6 +201,7 @@ impl Default for Covers {
     fn default() -> Self {
         Self {
             textures: PageCache::new(COVER_BUDGET),
+            waiting: Vec::new(),
             loading: HashSet::new(),
             failed: HashSet::new(),
         }
@@ -211,13 +218,41 @@ impl Covers {
         self.textures.contains(&url.to_owned())
     }
 
-    /// Notes that the cover at `url` is being fetched. `false` when there
-    /// is no need: it is loaded, on its way, or known to be missing.
-    pub(super) fn start(&mut self, url: &str) -> bool {
-        if self.is_loaded(url) || self.failed.contains(url) {
-            return false;
+    /// Notes that a cell shows the cover at `url`, to fetch it unless it is
+    /// loaded, on its way, or known to be missing.
+    pub(super) fn want(&mut self, url: &str) {
+        if self.is_loaded(url) || self.failed.contains(url) || self.loading.contains(url) {
+            return;
         }
-        self.loading.insert(url.to_owned())
+        match self.waiting.iter_mut().find(|(waiting, _)| waiting == url) {
+            Some((_, cells)) => *cells += 1,
+            None => self.waiting.push((url.to_owned(), 1)),
+        }
+    }
+
+    /// Notes that a cell no longer shows the cover at `url`. A cover no cell
+    /// shows is not fetched.
+    pub(super) fn forget(&mut self, url: &str) {
+        let Some(position) = self.waiting.iter().position(|(waiting, _)| waiting == url) else {
+            return;
+        };
+        self.waiting[position].1 -= 1;
+        if self.waiting[position].1 == 0 {
+            self.waiting.remove(position);
+        }
+    }
+
+    /// The cover to fetch next, if another fetch may start: the one `pick`
+    /// chooses, by position, among those waiting.
+    pub(super) fn next(&mut self, pick: impl FnOnce(&[&str]) -> usize) -> Option<String> {
+        if self.loading.len() >= COVER_FETCHES || self.waiting.is_empty() {
+            return None;
+        }
+        let waiting: Vec<&str> = self.waiting.iter().map(|(url, _)| url.as_str()).collect();
+        let picked = pick(&waiting).min(waiting.len() - 1);
+        let (url, _) = self.waiting.remove(picked);
+        self.loading.insert(url.clone());
+        Some(url)
     }
 
     pub(super) fn finish(&mut self, url: &str, texture: Option<(gdk::Texture, usize)>) {
@@ -269,4 +304,46 @@ pub(super) fn fetch_cover(catalog: &Catalog, url: &str) -> Option<PageImage> {
         .ok()?;
     let image = PageImage::decode(&bytes).ok()?;
     Some(image.into_thumbnail(COVER_SIDE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn oldest(_: &[&str]) -> usize {
+        0
+    }
+
+    #[test]
+    fn covers_are_fetched_a_few_at_once_in_the_order_picked() {
+        let mut covers = Covers::default();
+        for cover in 0..COVER_FETCHES + 2 {
+            covers.want(&format!("/covers/{cover}"));
+        }
+        let newest = |waiting: &[&str]| waiting.len() - 1;
+        assert_eq!(covers.next(newest).as_deref(), Some("/covers/9"));
+        for cover in 0..COVER_FETCHES - 1 {
+            assert_eq!(covers.next(oldest), Some(format!("/covers/{cover}")));
+        }
+        assert_eq!(covers.next(oldest), None, "no more are fetched at once");
+
+        covers.finish("/covers/0", None);
+        covers.want("/covers/0");
+        covers.want("/covers/1");
+        assert_eq!(covers.next(oldest).as_deref(), Some("/covers/7"));
+        assert_eq!(covers.next(oldest), None, "neither is fetched again");
+    }
+
+    #[test]
+    fn a_cover_no_cell_shows_is_not_fetched() {
+        let mut covers = Covers::default();
+        covers.want("/covers/gone");
+        covers.want("/covers/shared");
+        covers.want("/covers/shared");
+        covers.forget("/covers/gone");
+        covers.forget("/covers/shared");
+        covers.forget("/covers/unknown");
+        assert_eq!(covers.next(oldest).as_deref(), Some("/covers/shared"));
+        assert_eq!(covers.next(oldest), None);
+    }
 }

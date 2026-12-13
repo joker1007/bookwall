@@ -75,6 +75,8 @@ pub enum LibraryInput {
     ToggleLayout,
     /// A cell that shows the cover at this URL came into view.
     NeedCover(String),
+    /// A cell that showed the cover at this URL went out of view.
+    CoverUnneeded(String),
     /// Open the book that follows this one in the feed it was opened from,
     /// in place of its reader window.
     OpenAfter(RemoteBook),
@@ -601,7 +603,8 @@ impl Component for LibraryWindow {
                 Layout::Grid => Layout::List,
                 Layout::List => Layout::Grid,
             }),
-            LibraryInput::NeedCover(url) => self.load_cover(url, &sender),
+            LibraryInput::NeedCover(url) => self.covers.borrow_mut().want(&url),
+            LibraryInput::CoverUnneeded(url) => self.covers.borrow_mut().forget(&url),
             LibraryInput::OpenAfter(book) => self.open_after(book, &sender),
             LibraryInput::AddFavorite(entry) => self.add_favorite(entry, &sender),
             LibraryInput::PickCollection(entry) => self.pick_collection(entry, &sender),
@@ -610,6 +613,7 @@ impl Component for LibraryWindow {
             }
             LibraryInput::ClosePicker => self.picker = None,
         }
+        self.fetch_covers(widgets, &sender);
         self.sync(widgets, &sender);
     }
 
@@ -677,6 +681,7 @@ impl Component for LibraryWindow {
                 }
             }
         }
+        self.fetch_covers(widgets, &sender);
         self.sync(widgets, &sender);
     }
 }
@@ -1177,7 +1182,9 @@ impl LibraryWindow {
         }
     }
 
-    fn load_cover(&mut self, url: String, sender: &ComponentSender<Self>) {
+    /// Starts fetching the covers that are waiting, as many as may be
+    /// fetched at once, those nearest to what is on screen first.
+    fn fetch_covers(&self, widgets: &LibraryWidgets, sender: &ComponentSender<Self>) {
         let catalog = self
             .browsing
             .as_ref()
@@ -1185,12 +1192,19 @@ impl LibraryWindow {
         let Some(catalog) = catalog else {
             return;
         };
-        if !self.covers.borrow_mut().start(&url) {
-            return;
+        let nearest = |waiting: &[&str]| {
+            let view = widgets.feed_views.last();
+            view.map_or(0, |view| view.nearest(waiting))
+        };
+        loop {
+            let Some(url) = self.covers.borrow_mut().next(nearest) else {
+                break;
+            };
+            let catalog = Arc::clone(&catalog);
+            sender.spawn_oneshot_command(move || {
+                let image = fetch_cover(&catalog, &url);
+                LibraryCommand::CoverLoaded { url, image }
+            });
         }
-        sender.spawn_oneshot_command(move || {
-            let image = fetch_cover(&catalog, &url);
-            LibraryCommand::CoverLoaded { url, image }
-        });
     }
 }

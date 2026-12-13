@@ -363,6 +363,30 @@ impl FeedView {
         }
     }
 
+    /// Which of the covers `waiting` to fetch first: the one shown nearest
+    /// to the top of what is on screen, the oldest request among equals.
+    pub(super) fn nearest(&self, waiting: &[&str]) -> usize {
+        let top = self
+            .grid
+            .vadjustment()
+            .filter(|scroll| scroll.upper() > 0.0)
+            .map_or(0.0, |scroll| {
+                scroll.value() / scroll.upper() * f64::from(self.cells.n_items())
+            });
+        let distance = |url: &str| {
+            let cells = self.cover_cells.get(url).into_iter().flatten();
+            cells
+                .map(|&cell| (f64::from(cell) - top).abs() as u64)
+                .min()
+                .unwrap_or(u64::MAX)
+        };
+        let nearest = waiting
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, url)| distance(url));
+        nearest.map_or(0, |(position, _)| position)
+    }
+
     /// Redraws the cells that show the cover at `url`, which has arrived.
     pub(super) fn cover_loaded(&self, url: &str) {
         for &position in self.cover_cells.get(url).into_iter().flatten() {
@@ -433,6 +457,19 @@ fn cell_factory(
             match texture {
                 Some(texture) => cell.show_cover(&texture),
                 None => sender.input(LibraryInput::NeedCover(url.clone())),
+            }
+        }
+    });
+    factory.connect_unbind({
+        let sender = sender.clone();
+        move |_, item| {
+            let card = item
+                .downcast_ref::<gtk::ListItem>()
+                .and_then(gtk::ListItem::item)
+                .and_downcast::<glib::BoxedAnyObject>();
+            let cover = card.and_then(|card| card.borrow::<Card>().cover.clone());
+            if let Some(url) = cover {
+                sender.input(LibraryInput::CoverUnneeded(url));
             }
         }
     });
