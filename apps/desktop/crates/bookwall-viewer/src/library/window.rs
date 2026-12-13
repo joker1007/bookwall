@@ -23,8 +23,9 @@ use crate::reader::texture::texture_from;
 use crate::reader::{RemoteBook, RemoteOpen};
 
 use super::catalog::{
-    Browsing, Collection, CollectionPicker, Covers, FeedPage, FeedState, Layout, PickerState,
-    describe_cache_usage, fetch_collections, fetch_cover, fetch_feed,
+    Browsing, Collection, CollectionPicker, Covers, FeedPage, FeedState, LIBRARIES_ID, Layout,
+    PickerState, Section, SectionKind, describe_cache_usage, fetch_collections, fetch_cover,
+    fetch_feed, library_sections, root_sections,
 };
 use super::collection_dialog::CollectionDialog;
 use super::feed_view::{FeedView, cache_usage_label};
@@ -90,6 +91,10 @@ pub enum LibraryInput {
     ClosePicker,
     /// See again how much the disk cache holds.
     MeasureCache,
+    /// Show the sidebar, or hide it.
+    ToggleSidebar,
+    /// Open a section of the sidebar, by its position in it.
+    OpenSection(usize),
 }
 
 /// What the library asks the application to do.
@@ -127,6 +132,12 @@ pub enum LibraryCommand {
     /// Something the user asked of the server was done, or failed.
     Acted(String),
     Collections(Result<Vec<Collection>, String>),
+    /// The feed that lists the libraries of the server being browsed.
+    LibrariesLoaded {
+        server: ServerId,
+        url: url::Url,
+        feed: Result<Feed, String>,
+    },
 }
 
 /// A book on its way to a reader window.
@@ -188,6 +199,10 @@ pub struct LibraryWindow {
     auto_connect: Option<ServerId>,
     /// The bytes the disk cache held when last measured.
     cache_used: u64,
+    /// Whether the sidebar is shown while a catalog is browsed.
+    sidebar: bool,
+    /// The libraries of the server being browsed, for the sidebar.
+    libraries: Vec<Section>,
 }
 
 impl fmt::Debug for LibraryWindow {
@@ -231,6 +246,41 @@ impl LibraryWindow {
     #[must_use]
     pub fn auto_connect(&self) -> Option<ServerId> {
         self.auto_connect
+    }
+
+    /// Whether the sidebar is shown while a catalog is browsed.
+    #[must_use]
+    pub fn sidebar(&self) -> bool {
+        self.sidebar
+    }
+
+    /// The sections the sidebar leads to: the root feed and the feeds it
+    /// leads to, then the server's libraries.
+    #[must_use]
+    pub fn sections(&self) -> Vec<Section> {
+        let Some(root) = self.browsing.as_ref().and_then(|b| b.pages.first()) else {
+            return Vec::new();
+        };
+        let Some(feed) = root.feed() else {
+            return Vec::new();
+        };
+        let mut sections = root_sections(feed, &root.url);
+        sections.extend(self.libraries.iter().cloned());
+        sections
+    }
+
+    /// The position in the sidebar of the section being browsed.
+    #[must_use]
+    pub fn current_section(&self) -> Option<usize> {
+        let pages = self.browsing.as_ref()?.pages();
+        let sections = self.sections();
+        match pages {
+            [_] => sections.iter().position(|s| s.kind == SectionKind::Top),
+            [_, section, ..] => sections
+                .iter()
+                .position(|s| s.kind != SectionKind::Top && s.url == section.url),
+            [] => None,
+        }
     }
 
     /// Whether the file of the book with `id`, among those browsed, is kept in the cache.
@@ -423,6 +473,11 @@ pub struct LibraryWidgets {
     /// How many of the model's notices have been shown.
     shown_notices: usize,
     cache_usage: gtk::Label,
+    split: adw::OverlaySplitView,
+    sections: gtk::ListBox,
+    sidebar_title: adw::WindowTitle,
+    /// The sections the sidebar lists, to rebuild it only when they change.
+    listed_sections: Vec<Section>,
 }
 
 impl fmt::Debug for LibraryWidgets {
@@ -432,6 +487,9 @@ impl fmt::Debug for LibraryWidgets {
 }
 
 const LAYOUT_PREFERENCE: &str = "catalog.layout";
+const SIDEBAR_PREFERENCE: &str = "catalog.sidebar";
+/// The name of the sidebar's row that the libraries' heading goes above.
+const FIRST_LIBRARY: &str = "first-library";
 /// How often the header bars catch up with what the disk cache holds.
 const CACHE_MEASURE_SECONDS: u32 = 2;
 const EMPTY_PAGE: &str = "empty";
@@ -466,6 +524,8 @@ impl Component for LibraryWindow {
             tracing::warn!(%error, "cannot read the server to connect to");
             None
         });
+        let sidebar = init.store.preference(SIDEBAR_PREFERENCE).ok().flatten();
+        let sidebar = sidebar.is_none_or(|shown| shown != "hidden");
         let mut model = Self {
             store: init.store,
             secrets: init.secrets,
@@ -483,6 +543,8 @@ impl Component for LibraryWindow {
             picker: None,
             auto_connect,
             cache_used: 0,
+            sidebar,
+            libraries: Vec::new(),
         };
         model.cache_used = model.cache.size();
         model.reload_servers();
@@ -567,7 +629,14 @@ impl Component for LibraryWindow {
                 move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::ToggleLayout)
             })
             .build();
-        window.add_action_entries([add_action, toggle_layout]);
+        let show_sidebar = gio::ActionEntry::builder("show-sidebar")
+            .state(sidebar.to_variant())
+            .activate({
+                let sender = sender.clone();
+                move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::ToggleSidebar)
+            })
+            .build();
+        window.add_action_entries([add_action, toggle_layout, show_sidebar]);
 
         let cache_usage = cache_usage_label();
         let header = adw::HeaderBar::new();
@@ -613,7 +682,39 @@ impl Component for LibraryWindow {
                 }
             }
         });
-        toasts.set_child(Some(&navigation));
+        let sections = gtk::ListBox::builder()
+            .css_classes(["navigation-sidebar"])
+            .build();
+        sections.set_header_func(|row, _| {
+            let first = row.widget_name() == FIRST_LIBRARY;
+            row.set_header(first.then(|| section_heading("ライブラリ")).as_ref());
+        });
+        sections.connect_row_activated({
+            let sender = sender.clone();
+            move |_, row| {
+                if let Ok(index) = usize::try_from(row.index()) {
+                    sender.input(LibraryInput::OpenSection(index));
+                }
+            }
+        });
+        let sidebar_title = adw::WindowTitle::new("", "");
+        let sidebar_header = adw::HeaderBar::builder()
+            .title_widget(&sidebar_title)
+            .build();
+        let sidebar_view = adw::ToolbarView::new();
+        sidebar_view.add_top_bar(&sidebar_header);
+        sidebar_view.set_content(Some(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&sections)
+                .build(),
+        ));
+        let split = adw::OverlaySplitView::builder()
+            .sidebar(&adw::NavigationPage::new(&sidebar_view, "サイドバー"))
+            .content(&navigation)
+            .show_sidebar(false)
+            .build();
+        toasts.set_child(Some(&split));
         window.set_content(Some(&toasts));
 
         let mut widgets = LibraryWidgets {
@@ -628,6 +729,10 @@ impl Component for LibraryWindow {
             feed_views: Vec::new(),
             shown_notices: 0,
             cache_usage,
+            split,
+            sections,
+            sidebar_title,
+            listed_sections: Vec::new(),
         };
         gtk::glib::timeout_add_seconds_local(CACHE_MEASURE_SECONDS, {
             let input = sender.input_sender().clone();
@@ -687,6 +792,8 @@ impl Component for LibraryWindow {
             }
             LibraryInput::ClosePicker => self.picker = None,
             LibraryInput::MeasureCache => {}
+            LibraryInput::ToggleSidebar => self.set_sidebar(!self.sidebar),
+            LibraryInput::OpenSection(section) => self.open_section(section, &sender),
         }
         self.measure_cache(widgets);
         self.fetch_covers(widgets, &sender);
@@ -717,7 +824,10 @@ impl Component for LibraryWindow {
                 page,
                 catalog,
                 feed,
-            } => self.feed_loaded(page, catalog, feed),
+            } => {
+                self.feed_loaded(page, catalog, feed);
+                self.fetch_libraries(page, &sender);
+            }
             LibraryCommand::CoverLoaded { url, image } => {
                 let texture = image.and_then(|image| texture_from(image).ok());
                 let loaded = texture.is_some();
@@ -748,6 +858,15 @@ impl Component for LibraryWindow {
                 }
             },
             LibraryCommand::Acted(notice) => self.notices.push(notice),
+            LibraryCommand::LibrariesLoaded { server, url, feed } => {
+                let browsed = self.browsing.as_ref().map(|b| b.server.id);
+                if browsed == Some(server) {
+                    match feed {
+                        Ok(feed) => self.libraries = library_sections(&feed, &url),
+                        Err(reason) => tracing::warn!(reason, "cannot list the libraries"),
+                    }
+                }
+            }
             LibraryCommand::Collections(collections) => {
                 if let Some(picker) = &mut self.picker {
                     picker.state = match collections {
@@ -800,6 +919,7 @@ impl LibraryWindow {
             widgets.navigation.push(&view.page);
             widgets.feed_views.push(view);
         }
+        self.sync_sidebar(widgets);
         let cache_usage = self.cache_usage();
         widgets.cache_usage.set_label(&cache_usage);
         for (view, page) in widgets.feed_views.iter_mut().zip(pages) {
@@ -919,6 +1039,36 @@ fn confirm_delete(
     dialog.present(Some(window));
 }
 
+fn section_row(section: &Section) -> gtk::ListBoxRow {
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .build();
+    content.append(&gtk::Image::from_icon_name(section.icon));
+    content.append(
+        &gtk::Label::builder()
+            .label(&section.title)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build(),
+    );
+    gtk::ListBoxRow::builder()
+        .child(&content)
+        .tooltip_text(&section.title)
+        .build()
+}
+
+fn section_heading(title: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(title)
+        .xalign(0.0)
+        .margin_top(12)
+        .margin_start(12)
+        .margin_bottom(6)
+        .css_classes(["heading", "dim-label"])
+        .build()
+}
+
 /// Row titles are Pango markup.
 fn glib_escape(text: &str) -> String {
     gtk::glib::markup_escape_text(text).to_string()
@@ -945,6 +1095,7 @@ impl LibraryWindow {
             catalog: None,
             pages: Vec::new(),
         });
+        self.libraries.clear();
         self.push_feed(url, title, sender);
     }
 
@@ -1255,6 +1406,103 @@ impl LibraryWindow {
         }
         if browsing.pages.is_empty() {
             self.browsing = None;
+        }
+    }
+
+    /// Leaves every feed but the root and opens the section at `index` of the sidebar.
+    fn open_section(&mut self, index: usize, sender: &ComponentSender<Self>) {
+        let Some(section) = self.sections().into_iter().nth(index) else {
+            return;
+        };
+        let Some(browsing) = &mut self.browsing else {
+            return;
+        };
+        if section.kind == SectionKind::Top {
+            browsing.pages.truncate(1);
+            return;
+        }
+        let opened = browsing
+            .pages
+            .get(1)
+            .is_some_and(|page| page.url == section.url);
+        if opened {
+            browsing.pages.truncate(2);
+            return;
+        }
+        browsing.pages.truncate(1);
+        self.push_feed(section.url, section.title, sender);
+    }
+
+    /// Lists the server's libraries in the sidebar once its root feed, page
+    /// `page`, has loaded and leads to them.
+    fn fetch_libraries(&self, page: u64, sender: &ComponentSender<Self>) {
+        let Some(browsing) = &self.browsing else {
+            return;
+        };
+        let Some(root) = browsing.pages.first().filter(|root| root.id == page) else {
+            return;
+        };
+        let Some(feed) = root.feed() else {
+            return;
+        };
+        let href = feed.entries.iter().find_map(|entry| match entry {
+            Entry::Navigation(navigation) if navigation.id == LIBRARIES_ID => {
+                Some(navigation.href.as_str())
+            }
+            Entry::Navigation(_) | Entry::Book(_) => None,
+        });
+        let Some(url) = href.and_then(|href| root.url.join(href).ok()) else {
+            return;
+        };
+        let server = browsing.server.clone();
+        let catalog = browsing.catalog.clone();
+        let secrets = Arc::clone(&self.secrets);
+        let cache = Arc::clone(&self.cache);
+        sender.spawn_oneshot_command(move || {
+            let (_, feed) = fetch_feed(&server, catalog, &*secrets, &cache, &url);
+            LibraryCommand::LibrariesLoaded {
+                server: server.id,
+                url,
+                feed,
+            }
+        });
+    }
+
+    fn set_sidebar(&mut self, shown: bool) {
+        self.sidebar = shown;
+        let name = if shown { "shown" } else { "hidden" };
+        if let Err(error) = self.store.set_preference(SIDEBAR_PREFERENCE, name) {
+            tracing::warn!(%error, "cannot save whether the sidebar is shown");
+        }
+    }
+
+    fn sync_sidebar(&self, widgets: &mut LibraryWidgets) {
+        let sections = self.sections();
+        if widgets.listed_sections != sections {
+            widgets.sections.remove_all();
+            let mut libraries_heading = false;
+            for section in &sections {
+                let row = section_row(section);
+                if section.kind == SectionKind::Library && !libraries_heading {
+                    libraries_heading = true;
+                    row.set_widget_name(FIRST_LIBRARY);
+                }
+                widgets.sections.append(&row);
+            }
+            widgets.listed_sections = sections;
+        }
+        let current = self.current_section();
+        let row = current.and_then(|index| i32::try_from(index).ok());
+        let row = row.and_then(|index| widgets.sections.row_at_index(index));
+        widgets.sections.select_row(row.as_ref());
+        let server = self.browsing.as_ref().map(|b| b.server.profile.name());
+        widgets.sidebar_title.set_title(server.unwrap_or_default());
+        widgets
+            .split
+            .set_show_sidebar(self.sidebar && !widgets.listed_sections.is_empty());
+        let action = widgets.window.lookup_action("show-sidebar");
+        if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
+            action.set_state(&self.sidebar.to_variant());
         }
     }
 

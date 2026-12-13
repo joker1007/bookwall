@@ -603,6 +603,42 @@ impl LibraryRobot<'_> {
         self
     }
 
+    /// The titles of the sections the sidebar lists.
+    pub fn section_titles(&self) -> Vec<String> {
+        self.inspect(|library| {
+            let sections = library.sections();
+            sections.into_iter().map(|section| section.title).collect()
+        })
+    }
+
+    /// Waits until the sidebar lists `count` sections.
+    pub fn await_sections(&self, count: usize) -> &Self {
+        wait_until(&format!("the sidebar lists {count} sections"), || {
+            self.inspect(|library| library.sections().len()) == count
+        });
+        self
+    }
+
+    /// Opens the section of the sidebar called `title`.
+    pub fn open_section(&self, title: &str) -> &Self {
+        let titles = self.section_titles();
+        let index = titles.iter().position(|known| known == title);
+        let index = index.unwrap_or_else(|| panic!("no section called {title} in {titles:?}"));
+        self.send(LibraryInput::OpenSection(index))
+    }
+
+    /// The title of the section being browsed.
+    pub fn current_section(&self) -> Option<String> {
+        self.inspect(|library| {
+            let index = library.current_section()?;
+            library.sections().into_iter().nth(index).map(|s| s.title)
+        })
+    }
+
+    pub fn sidebar(&self) -> bool {
+        self.inspect(LibraryWindow::sidebar)
+    }
+
     /// Opens the catalog of the only server and waits for its root feed.
     pub fn browse(&self) -> &Self {
         let server = self.server().id;

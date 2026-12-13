@@ -258,8 +258,14 @@ impl FeedView {
             move |_| sender.input(LibraryInput::ReloadFeed)
         });
 
+        let sidebar = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text("サイドバーを表示")
+            .action_name("win.show-sidebar")
+            .build();
         let cache_usage = cache_usage_label();
         let header = adw::HeaderBar::new();
+        header.pack_start(&sidebar);
         header.pack_start(&cache_usage);
         header.pack_end(&facets);
         header.pack_end(&layout);

@@ -8,7 +8,8 @@ mod servers;
 mod window;
 
 pub use catalog::{
-    Browsing, Collection, CollectionPicker, FeedPage, FeedState, Layout, PickerState,
+    Browsing, Collection, CollectionPicker, FeedPage, FeedState, Layout, PickerState, Section,
+    SectionKind,
 };
 pub use servers::{AuthChoice, Connection, ServerForm};
 pub use window::{Editor, LibraryInit, LibraryInput, LibraryOutput, LibraryWindow};

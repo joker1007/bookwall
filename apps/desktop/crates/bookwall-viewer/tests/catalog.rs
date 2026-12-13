@@ -262,3 +262,96 @@ fn a_failed_feed_can_be_loaded_again() {
         assert_eq!(library.feed_titles(), [] as [&str; 0]);
     });
 }
+
+/// A server whose root feed leads where a Bookwall server's does.
+fn sectioned_server() -> TestServer {
+    TestServer::http(|request| {
+        let entry = |title: &str, id: &str, href: &str| {
+            format!(
+                r#"<entry><title>{title}</title><id>{id}</id><link rel="subsection" href="{href}"/></entry>"#
+            )
+        };
+        let root = [
+            entry("Recent", "urn:bookwall:recent", "/opds/recent"),
+            entry(
+                "Recently Read",
+                "urn:bookwall:recent-reads",
+                "/opds/recent-reads",
+            ),
+            entry("All Libraries", "urn:bookwall:libraries", "/opds/libraries"),
+            entry("Authors", "urn:bookwall:authors", "/opds/authors"),
+            entry("Elsewhere", "urn:example:elsewhere", "/opds/elsewhere"),
+        ]
+        .concat();
+        let libraries = [
+            entry("Comics", "urn:bookwall:library:1", "/opds/libraries/1"),
+            entry("Novels", "urn:bookwall:library:2", "/opds/libraries/2"),
+        ]
+        .concat();
+        match request.target.as_str() {
+            "/opds" => feed(&format!(
+                "<title>Bookwall</title><id>urn:bookwall:root</id>{root}"
+            )),
+            "/opds/libraries" => feed(&format!(
+                "<title>Libraries</title><id>urn:bookwall:libraries</id>{libraries}"
+            )),
+            "/opds/recent-reads" => feed(&format!(
+                "<title>Recently Read</title><id>urn:bookwall:recent-reads</id>{COMIC}"
+            )),
+            "/opds/libraries/2" => feed(&format!(
+                "<title>Novels</title><id>urn:bookwall:library:2</id>{NOVEL}"
+            )),
+            _ => Response::status(404),
+        }
+    })
+}
+
+#[test]
+fn the_sidebar_leads_to_the_sections_of_the_catalog_and_its_libraries() {
+    AppRobot::run(|app| {
+        let (cwd, server) = (TempDir::new().expect("tempdir"), sectioned_server());
+        app.launch(cwd.path(), &[]);
+        let library = browse(app, &server);
+        library.await_sections(7);
+        assert_eq!(
+            library.section_titles(),
+            [
+                "トップ",
+                "最近追加された本",
+                "最近読んだ本",
+                "著者",
+                "Elsewhere",
+                "Comics",
+                "Novels"
+            ]
+        );
+        assert_eq!(library.current_section().as_deref(), Some("トップ"));
+
+        library.open_section("最近読んだ本").await_feed();
+        assert_eq!(library.feed_titles(), ["Home", "最近読んだ本"]);
+        assert_eq!(library.entry_titles(), ["Comic 10"]);
+        assert_eq!(library.current_section().as_deref(), Some("最近読んだ本"));
+
+        library.open_section("Novels").await_feed();
+        assert_eq!(library.feed_titles(), ["Home", "Novels"]);
+        assert_eq!(library.entry_titles(), ["A Novel"]);
+
+        library.open_section("トップ");
+        assert_eq!(library.feed_titles(), ["Home"]);
+    });
+}
+
+#[test]
+fn the_sidebar_is_shown_or_hidden_by_its_action() {
+    AppRobot::run(|app| {
+        let (cwd, server) = (TempDir::new().expect("tempdir"), sectioned_server());
+        app.launch(cwd.path(), &[]);
+        let library = browse(app, &server);
+        assert!(library.sidebar());
+        app.assert_shortcuts("win.show-sidebar", &["F9"]);
+        library.send(LibraryInput::ToggleSidebar);
+        assert!(!library.sidebar());
+        library.send(LibraryInput::ToggleSidebar);
+        assert!(library.sidebar());
+    });
+}

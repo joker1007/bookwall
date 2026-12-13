@@ -133,6 +133,83 @@ impl Browsing {
     }
 }
 
+/// Which part of the sidebar a section belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionKind {
+    /// The catalog's root feed.
+    Top,
+    /// A feed the root feed leads to.
+    Feed,
+    /// One of the server's libraries.
+    Library,
+}
+
+/// A place of the catalog the sidebar leads to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    pub title: String,
+    pub url: Url,
+    pub icon: &'static str,
+    pub kind: SectionKind,
+}
+
+/// The id a Bookwall server gives the root feed's entry for its libraries.
+pub(super) const LIBRARIES_ID: &str = "urn:bookwall:libraries";
+
+/// The sections the root feed at `url` leads to, the root first. The entries
+/// Bookwall servers give are named as in its web client; the libraries are
+/// left to `library_sections`.
+#[must_use]
+pub(super) fn root_sections(root: &Feed, url: &Url) -> Vec<Section> {
+    let top = Section {
+        title: "トップ".to_owned(),
+        url: url.clone(),
+        icon: "go-home-symbolic",
+        kind: SectionKind::Top,
+    };
+    let feeds = root.entries.iter().filter_map(|entry| match entry {
+        Entry::Navigation(navigation) if navigation.id != LIBRARIES_ID => {
+            let (title, icon) = match navigation.id.as_str() {
+                "urn:bookwall:recent" => ("最近追加された本", "document-new-symbolic"),
+                "urn:bookwall:recent-reads" => ("最近読んだ本", "document-open-recent-symbolic"),
+                "urn:bookwall:favorites" => ("お気に入り", "starred-symbolic"),
+                "urn:bookwall:series" => ("シリーズ", "view-paged-symbolic"),
+                "urn:bookwall:authors" => ("著者", "system-users-symbolic"),
+                "urn:bookwall:tags" => ("タグ", "user-bookmarks-symbolic"),
+                "urn:bookwall:collections" => ("コレクション", "folder-documents-symbolic"),
+                _ => (navigation.title.as_str(), "folder-symbolic"),
+            };
+            Some(Section {
+                title: title.to_owned(),
+                url: url.join(&navigation.href).ok()?,
+                icon,
+                kind: SectionKind::Feed,
+            })
+        }
+        Entry::Navigation(_) | Entry::Book(_) => None,
+    });
+    std::iter::once(top).chain(feeds).collect()
+}
+
+/// The libraries listed by the feed at `url`.
+#[must_use]
+pub(super) fn library_sections(libraries: &Feed, url: &Url) -> Vec<Section> {
+    let navigations = libraries.entries.iter().filter_map(|entry| match entry {
+        Entry::Navigation(navigation) => Some(navigation),
+        Entry::Book(_) => None,
+    });
+    navigations
+        .filter_map(|navigation| {
+            Some(Section {
+                title: navigation.title.clone(),
+                url: url.join(&navigation.href).ok()?,
+                icon: "folder-symbolic",
+                kind: SectionKind::Library,
+            })
+        })
+        .collect()
+}
+
 /// A collection of a server that books can be added to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collection {
