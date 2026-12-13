@@ -25,6 +25,7 @@ fn basic_form(url: &str, password: &str) -> ServerForm {
         username: "reader".to_owned(),
         secret: Some(password.to_owned()),
         certificates: CertificatePolicy::Verify,
+        auto_connect: false,
     }
 }
 
@@ -195,5 +196,47 @@ fn deleting_a_server_forgets_its_secret() {
         library.send(LibraryInput::DeleteServer(id));
         assert_eq!(library.servers(), []);
         app.await_secret(id, None);
+    });
+}
+
+#[test]
+fn a_server_chosen_to_connect_to_opens_when_the_library_starts() {
+    let home = TempDir::new().expect("tempdir");
+    let database = home.path().join("bookwall.db");
+    let server = TestServer::http(|_| Response::feed(ROOT_FEED));
+    let url = server.url("/opds");
+    AppRobot::run_with_database(&database, {
+        let cwd = home.path().to_owned();
+        move |app| {
+            app.launch(&cwd, &[]);
+            let library = app.library();
+            library.send(LibraryInput::AddServer).save(ServerForm {
+                name: "Home".to_owned(),
+                url,
+                auto_connect: true,
+                ..ServerForm::default()
+            });
+            assert_eq!(library.auto_connect(), Some(library.server().id));
+            assert_eq!(library.feed_titles(), [] as [String; 0]);
+        }
+    });
+    AppRobot::run_with_database(&database, {
+        let cwd = home.path().to_owned();
+        move |app| {
+            app.launch(&cwd, &[]);
+            let library = app.library();
+            library.await_feed();
+            assert_eq!(library.feed_titles(), ["Home"]);
+
+            let server = library.server();
+            library
+                .send(LibraryInput::EditServer(server.id))
+                .save(ServerForm::of(&server));
+            assert_eq!(library.auto_connect(), None);
+        }
+    });
+    AppRobot::run_with_database(&database, move |app| {
+        app.launch(home.path(), &[]);
+        assert_eq!(app.library().feed_titles(), [] as [String; 0]);
     });
 }

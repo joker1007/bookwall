@@ -86,6 +86,7 @@ fn browse<'a>(app: &'a AppRobot, server: &TestServer) -> LibraryRobot<'a> {
         username: "reader".to_owned(),
         secret: Some("secret".to_owned()),
         certificates: CertificatePolicy::Verify,
+        auto_connect: false,
     });
     app.await_secret(library.server().id, Some("secret"));
     library.browse();

@@ -35,6 +35,8 @@ pub struct ServerForm {
     /// The password or token. `None` keeps the one stored for the server being edited.
     pub secret: Option<String>,
     pub certificates: CertificatePolicy,
+    /// Open the catalog of this server when the library starts.
+    pub auto_connect: bool,
 }
 
 impl ServerForm {
@@ -54,6 +56,7 @@ impl ServerForm {
             username,
             secret: None,
             certificates: profile.certificates(),
+            auto_connect: false,
         }
     }
 

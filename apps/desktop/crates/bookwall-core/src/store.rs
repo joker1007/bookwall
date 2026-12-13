@@ -46,6 +46,7 @@ const INSTALLATION_ID: &str = "installation_id";
 const EPUB_THEME: &str = "epub.theme";
 const EPUB_FONT_SIZE: &str = "epub.font_size";
 const EPUB_WRITING_MODE: &str = "epub.writing_mode";
+const AUTO_CONNECT: &str = "library.auto_connect";
 
 /// Identifies a book across sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -409,6 +410,36 @@ impl Store {
     pub fn delete_server(&self, server: ServerId) -> Result<(), StoreError> {
         self.connection
             .execute("DELETE FROM servers WHERE id = ?1", params![server.value()])?;
+        self.connection.execute(
+            "DELETE FROM app_settings WHERE key = ?1 AND value = ?2",
+            params![AUTO_CONNECT, server.value().to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// The server whose catalog opens when the library starts, if one was chosen.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
+    pub fn auto_connect(&self) -> Result<Option<ServerId>, StoreError> {
+        let id = self.setting(AUTO_CONNECT)?;
+        Ok(id.and_then(|id| id.parse().ok()).map(ServerId::new))
+    }
+
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
+    pub fn set_auto_connect(&self, server: Option<ServerId>) -> Result<(), StoreError> {
+        match server {
+            Some(server) => self.connection.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?1, ?2)",
+                params![AUTO_CONNECT, server.value().to_string()],
+            )?,
+            None => self
+                .connection
+                .execute("DELETE FROM app_settings WHERE key = ?1", [AUTO_CONNECT])?,
+        };
         Ok(())
     }
 
@@ -621,6 +652,32 @@ mod tests {
                 progress_sync: None,
             }]
         );
+    }
+
+    #[test]
+    fn the_server_to_connect_to_is_forgotten_with_the_server() {
+        let store = Store::in_memory().expect("store");
+        let profile = ServerProfile::new(
+            "Home",
+            "https://books.example/opds",
+            Auth::None,
+            CertificatePolicy::Verify,
+        )
+        .expect("valid");
+        let home = store.add_server(&profile).expect("added");
+        let work = store.add_server(&profile).expect("added");
+        assert_eq!(store.auto_connect().expect("read"), None);
+
+        store.set_auto_connect(Some(home)).expect("written");
+        store.delete_server(work).expect("deleted");
+        assert_eq!(store.auto_connect().expect("read"), Some(home));
+        store.delete_server(home).expect("deleted");
+        assert_eq!(store.auto_connect().expect("read"), None);
+
+        let other = store.add_server(&profile).expect("added");
+        store.set_auto_connect(Some(other)).expect("written");
+        store.set_auto_connect(None).expect("written");
+        assert_eq!(store.auto_connect().expect("read"), None);
     }
 
     #[test]

@@ -89,6 +89,14 @@ impl ServerDialog {
         let security = adw::PreferencesGroup::new();
         security.add(&accept_invalid);
 
+        let auto_connect = adw::SwitchRow::builder()
+            .title("起動時に自動で接続")
+            .subtitle("次回から、起動するとこのサーバーのカタログを開きます")
+            .active(form.auto_connect)
+            .build();
+        let startup = adw::PreferencesGroup::new();
+        startup.add(&auto_connect);
+
         let read_form = Rc::new(move || {
             let typed = secret.text().to_string();
             ServerForm {
@@ -102,6 +110,7 @@ impl ServerDialog {
                 } else {
                     CertificatePolicy::Verify
                 },
+                auto_connect: auto_connect.is_active(),
             }
         });
 
@@ -140,6 +149,7 @@ impl ServerDialog {
         content.append(&server);
         content.append(&authentication);
         content.append(&security);
+        content.append(&startup);
         content.append(&testing);
         content.append(&error);
 

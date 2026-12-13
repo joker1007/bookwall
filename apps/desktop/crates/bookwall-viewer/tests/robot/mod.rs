@@ -581,6 +581,11 @@ impl LibraryRobot<'_> {
         self.inspect(|library| library.notices().to_vec())
     }
 
+    /// The server whose catalog opens when the library starts.
+    pub fn auto_connect(&self) -> Option<ServerId> {
+        self.inspect(LibraryWindow::auto_connect)
+    }
+
     /// Opens the catalog of the only server and waits for its root feed.
     pub fn browse(&self) -> &Self {
         let server = self.server().id;

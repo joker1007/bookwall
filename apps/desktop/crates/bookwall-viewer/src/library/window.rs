@@ -179,6 +179,8 @@ pub struct LibraryWindow {
     /// The id of the feed page opened last.
     last_page: u64,
     picker: Option<CollectionPicker>,
+    /// The server whose catalog opens when the library starts.
+    auto_connect: Option<ServerId>,
 }
 
 impl fmt::Debug for LibraryWindow {
@@ -216,6 +218,12 @@ impl LibraryWindow {
     #[must_use]
     pub fn layout(&self) -> Layout {
         self.layout
+    }
+
+    /// The server whose catalog opens when the library starts.
+    #[must_use]
+    pub fn auto_connect(&self) -> Option<ServerId> {
+        self.auto_connect
     }
 
     /// Whether the cover at `url` has been fetched and decoded.
@@ -275,6 +283,12 @@ impl LibraryWindow {
         };
         self.editor = None;
         self.reload_servers();
+        let auto_connect = if form.auto_connect {
+            Some(server)
+        } else {
+            self.auto_connect.filter(|chosen| *chosen != server)
+        };
+        self.set_auto_connect(auto_connect);
 
         let secrets = Arc::clone(&self.secrets);
         let needs_secret = profile.auth().needs_secret();
@@ -328,6 +342,20 @@ impl LibraryWindow {
         });
     }
 
+    fn set_auto_connect(&mut self, server: Option<ServerId>) {
+        if server == self.auto_connect {
+            return;
+        }
+        match self.store.set_auto_connect(server) {
+            Ok(()) => self.auto_connect = server,
+            Err(error) => {
+                tracing::warn!(%error, "cannot save the server to connect to");
+                self.notices
+                    .push("自動接続の設定を保存できませんでした".to_owned());
+            }
+        }
+    }
+
     fn delete(&mut self, server: ServerId, sender: &ComponentSender<Self>) {
         if let Err(error) = self.store.delete_server(server) {
             tracing::warn!(%error, "cannot delete a server");
@@ -336,6 +364,9 @@ impl LibraryWindow {
             return;
         }
         self.reload_servers();
+        if self.auto_connect == Some(server) {
+            self.auto_connect = None;
+        }
         if self
             .browsing
             .as_ref()
@@ -409,6 +440,10 @@ impl Component for LibraryWindow {
         let layout = layout
             .and_then(|name| Layout::named(&name))
             .unwrap_or_default();
+        let auto_connect = init.store.auto_connect().unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read the server to connect to");
+            None
+        });
         let mut model = Self {
             store: init.store,
             secrets: init.secrets,
@@ -423,8 +458,12 @@ impl Component for LibraryWindow {
             covers: Rc::default(),
             last_page: 0,
             picker: None,
+            auto_connect,
         };
         model.reload_servers();
+        if let Some(server) = auto_connect {
+            model.open_server(server, &sender);
+        }
 
         let open_file = gtk::Button::builder()
             .label("ファイルを開く")
@@ -737,7 +776,10 @@ impl LibraryWindow {
             (Some(editor), None) if self.presentation == Presentation::Visible => {
                 let editing = editor.editing.and_then(|id| {
                     let server = self.servers.iter().find(|server| server.id == id);
-                    server.map(ServerForm::of)
+                    server.map(|server| ServerForm {
+                        auto_connect: self.auto_connect == Some(server.id),
+                        ..ServerForm::of(server)
+                    })
                 });
                 widgets.dialog = Some(ServerDialog::present(
                     &widgets.window,

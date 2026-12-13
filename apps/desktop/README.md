@@ -57,7 +57,7 @@ When an instance is already running, new windows open in that process.
 
 ## Servers
 
-OPDS servers are registered from the library window. Basic authentication and API tokens (Bearer) are supported, and self-signed certificates can be allowed per server. The allowance and the credentials apply only to that server's host and port, never to other hosts a feed links to.
+OPDS servers are registered from the library window. Basic authentication and API tokens (Bearer) are supported, and self-signed certificates can be allowed per server. The allowance and the credentials apply only to that server's host and port, never to other hosts a feed links to. A server can be set to connect automatically, which opens its catalog when the library starts.
 
 Opening a registered server browses its catalog, in a grid or a list, with sorting and the filters the feed offers. Books streamed page by page (OPDS-PSE) are read as their pages are fetched; EPUBs are downloaded first. Fetched pages, covers and EPUBs are cached on disk, and the oldest are removed once the cache exceeds its limit (2 GiB).
 
