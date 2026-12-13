@@ -346,6 +346,69 @@ impl SortOrder {
     pub const ALL: [Self; 4] = [Self::Catalog, Self::Title, Self::Author, Self::Newest];
 }
 
+/// Narrows a feed's entries to those whose text holds every word of a query,
+/// letter case aside.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntryFilter {
+    words: Vec<String>,
+}
+
+impl EntryFilter {
+    /// Splits `query` at whitespace into words, lowercased.
+    #[must_use]
+    pub fn new(query: &str) -> Self {
+        Self {
+            words: query.split_whitespace().map(str::to_lowercase).collect(),
+        }
+    }
+
+    /// Whether every entry is let through.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+
+    /// Whether `text`, as [`searchable_text`] gives it, holds every word.
+    #[must_use]
+    pub fn matches(&self, text: &str) -> bool {
+        self.words.iter().all(|word| text.contains(word.as_str()))
+    }
+
+    /// Whether this lets through only entries that `other` lets through.
+    #[must_use]
+    pub fn narrows(&self, other: &Self) -> bool {
+        other
+            .words
+            .iter()
+            .all(|wider| self.words.iter().any(|word| word.contains(wider.as_str())))
+    }
+}
+
+/// What an [`EntryFilter`] looks through for an entry: the title, authors and
+/// tags of a book, the title and summary of a link to another feed.
+#[must_use]
+pub fn searchable_text(entry: &Entry) -> String {
+    let mut text = String::new();
+    let mut add = |part: &str| {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.extend(part.chars().flat_map(char::to_lowercase));
+    };
+    match entry {
+        Entry::Book(book) => {
+            add(&book.title);
+            book.authors.iter().for_each(|author| add(author));
+            book.tags.iter().for_each(|tag| add(tag));
+        }
+        Entry::Navigation(navigation) => {
+            add(&navigation.title);
+            navigation.summary.iter().for_each(|summary| add(summary));
+        }
+    }
+    text
+}
+
 /// The positions of `feed`'s entries in the order to show them: links to
 /// other feeds first, as listed, then the books in `order`.
 #[must_use]
@@ -400,6 +463,40 @@ mod tests {
             .iter()
             .map(|&index| feed.entries[index].title())
             .collect()
+    }
+
+    #[test]
+    fn a_filter_lets_through_entries_holding_every_word_in_any_case() {
+        let comic = Entry::Book(Book {
+            title: "Night Comic 3".to_owned(),
+            authors: vec!["Baker".to_owned()],
+            tags: vec!["SF".to_owned()],
+            ..Book::default()
+        });
+        let link = Entry::Navigation(Navigation {
+            title: "Series".to_owned(),
+            summary: Some("12 冊".to_owned()),
+            ..Navigation::default()
+        });
+        let matches =
+            |query: &str, entry: &Entry| EntryFilter::new(query).matches(&searchable_text(entry));
+        assert!(matches("", &comic));
+        assert!(matches("night", &comic));
+        assert!(matches("baker  sf", &comic));
+        assert!(matches("sf comic", &comic));
+        assert!(!matches("baker fantasy", &comic));
+        assert!(matches("12 冊", &link));
+        assert!(!matches("baker", &link));
+    }
+
+    #[test]
+    fn a_filter_knows_when_it_narrows_another() {
+        let filter = EntryFilter::new;
+        assert!(filter("nigh").narrows(&filter("nig")));
+        assert!(filter("night baker").narrows(&filter("night")));
+        assert!(filter("night").narrows(&filter("")));
+        assert!(!filter("nig").narrows(&filter("nigh")));
+        assert!(!filter("day").narrows(&filter("night")));
     }
 
     #[test]

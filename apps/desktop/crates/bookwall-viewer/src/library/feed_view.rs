@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use bookwall_core::catalog::SortOrder;
+use bookwall_core::catalog::{EntryFilter, SortOrder, searchable_text};
 use bookwall_core::opds::Entry;
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib, pango};
@@ -19,6 +19,7 @@ const LIST_COVER: (i32, i32) = (64, 90);
 const LOADING: &str = "loading";
 const FAILED: &str = "failed";
 const EMPTY: &str = "empty";
+const NO_MATCH: &str = "no-match";
 const ENTRIES: &str = "entries";
 
 /// What a cell shows of an entry. Cells hold it in an `Rc`, so that one
@@ -37,6 +38,8 @@ struct Card {
     icon: &'static str,
     /// Pages read and pages in all, when the server knows.
     progress: Option<(usize, usize)>,
+    /// What filters look through, as `searchable_text` gives it.
+    search: String,
     /// What the server lets the user do with the book.
     actions: BookActions,
 }
@@ -74,6 +77,7 @@ fn cards(page: &FeedPage) -> Vec<Card> {
             icon: "folder-symbolic",
             book: None,
             progress: None,
+            search: searchable_text(entry),
             actions: BookActions::default(),
         },
         Entry::Book(book) => {
@@ -94,6 +98,7 @@ fn cards(page: &FeedPage) -> Vec<Card> {
                 icon: "x-office-document-symbolic",
                 book: Some(book.id.clone()),
                 progress: pages.and_then(|pages| Some((pages.last_read? + 1, pages.page_count))),
+                search: searchable_text(entry),
                 // The server knows its books by the numbers in their ids.
                 actions: match book.numeric_id() {
                     Some(_) => offered,
@@ -128,7 +133,16 @@ pub(super) struct FeedView {
     stack: gtk::Stack,
     failure: adw::StatusPage,
     grid: gtk::GridView,
+    /// Every card of the feed, in the order shown.
     cells: gio::ListStore,
+    /// The cards the filter lets through, which the grid shows.
+    matching: gtk::FilterListModel,
+    filter: gtk::CustomFilter,
+    query: Rc<RefCell<EntryFilter>>,
+    search_bar: gtk::SearchBar,
+    search: gtk::SearchEntry,
+    /// The stack's page for the feed's state, before the filter is applied.
+    state_page: &'static str,
     grid_cells: gtk::SignalListItemFactory,
     list_cells: gtk::SignalListItemFactory,
     sort: gtk::DropDown,
@@ -137,6 +151,7 @@ pub(super) struct FeedView {
     cache_usage: gtk::Label,
     /// What is on screen, to rebuild only what changed.
     shown: Option<(u64, Layout)>,
+    shown_filter: String,
     /// The cells that show each cover.
     cover_cells: HashMap<String, Vec<u32>>,
     /// The cell that shows each book.
@@ -155,14 +170,29 @@ impl FeedView {
         sender: &ComponentSender<LibraryWindow>,
     ) -> Self {
         let cells = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let query = Rc::new(RefCell::new(EntryFilter::default()));
+        let filter = gtk::CustomFilter::new({
+            let query = Rc::clone(&query);
+            move |item| {
+                let query = query.borrow();
+                query.is_empty()
+                    || item
+                        .downcast_ref::<glib::BoxedAnyObject>()
+                        .is_some_and(|card| query.matches(&card.borrow::<Rc<Card>>().search))
+            }
+        });
+        let matching = gtk::FilterListModel::new(Some(cells.clone()), Some(filter.clone()));
         let grid = gtk::GridView::builder()
-            .model(&gtk::NoSelection::new(Some(cells.clone())))
+            .model(&gtk::NoSelection::new(Some(matching.clone())))
             .single_click_activate(true)
             .build();
         grid.connect_activate({
-            let (cells, sender) = (cells.clone(), sender.clone());
+            let (matching, sender) = (matching.clone(), sender.clone());
             move |_, position| {
-                let Some(cell) = cells.item(position).and_downcast::<glib::BoxedAnyObject>() else {
+                let cell = matching
+                    .item(position)
+                    .and_downcast::<glib::BoxedAnyObject>();
+                let Some(cell) = cell else {
                     return;
                 };
                 sender.input(LibraryInput::OpenEntry(cell.borrow::<Rc<Card>>().entry));
@@ -195,10 +225,15 @@ impl FeedView {
             .icon_name("folder-symbolic")
             .title("何もありません")
             .build();
+        let no_match = adw::StatusPage::builder()
+            .icon_name("system-search-symbolic")
+            .title("一致するものがありません")
+            .build();
         let stack = gtk::Stack::new();
         stack.add_named(&spinner, Some(LOADING));
         stack.add_named(&failure, Some(FAILED));
         stack.add_named(&empty, Some(EMPTY));
+        stack.add_named(&no_match, Some(NO_MATCH));
         let scrolled = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&grid)
@@ -267,6 +302,45 @@ impl FeedView {
             .tooltip_text("サイドバーを表示")
             .action_name("win.show-sidebar")
             .build();
+        let search = gtk::SearchEntry::builder()
+            .placeholder_text("タイトル、著者、タグで絞り込み")
+            .hexpand(true)
+            .build();
+        search.connect_search_changed({
+            let (sender, page) = (sender.clone(), page.id);
+            move |search| {
+                let query = search.text().to_string();
+                sender.input(LibraryInput::SetFilter { page, query });
+            }
+        });
+        let search_bar = gtk::SearchBar::builder()
+            .child(
+                &adw::Clamp::builder()
+                    .maximum_size(480)
+                    .child(&search)
+                    .build(),
+            )
+            .show_close_button(true)
+            .build();
+        search_bar.connect_entry(&search);
+        search_bar.connect_search_mode_enabled_notify({
+            let search = search.clone();
+            move |bar| {
+                if !bar.is_search_mode() {
+                    search.set_text("");
+                }
+            }
+        });
+        let search_toggle = gtk::ToggleButton::builder()
+            .icon_name("system-search-symbolic")
+            .tooltip_text("絞り込み")
+            .build();
+        search_toggle
+            .bind_property("active", &search_bar, "search-mode-enabled")
+            .bidirectional()
+            .sync_create()
+            .build();
+
         let cache_usage = cache_usage_label();
         let header = adw::HeaderBar::new();
         header.pack_start(&sidebar);
@@ -275,10 +349,13 @@ impl FeedView {
         header.pack_end(&facets);
         header.pack_end(&layout);
         header.pack_end(&sort);
+        header.pack_end(&search_toggle);
         header.pack_end(&reload);
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
+        view.add_top_bar(&search_bar);
         view.set_content(Some(&stack));
+        search_bar.set_key_capture_widget(Some(&view));
 
         let filler = CellFiller {
             covers: Rc::clone(covers),
@@ -292,6 +369,12 @@ impl FeedView {
             failure,
             grid,
             cells,
+            matching,
+            filter,
+            query,
+            search_bar,
+            search,
+            state_page: LOADING,
             grid_cells: cell_factory(Layout::Grid, &filler, &bound, sender),
             list_cells: cell_factory(Layout::List, &filler, &bound, sender),
             sort,
@@ -299,6 +382,7 @@ impl FeedView {
             facet_rows,
             cache_usage,
             shown: None,
+            shown_filter: String::new(),
             cover_cells: HashMap::new(),
             book_cells: HashMap::new(),
             bound,
@@ -312,9 +396,15 @@ impl FeedView {
 
     pub(super) fn sync(&mut self, page: &FeedPage, layout: Layout) {
         let showing = (page.revision, layout);
-        if self.shown == Some(showing) {
-            return;
+        if self.shown != Some(showing) {
+            self.show_cards(page, layout);
         }
+        if self.shown_filter != page.filter() {
+            self.apply_filter(page.filter());
+        }
+    }
+
+    fn show_cards(&mut self, page: &FeedPage, layout: Layout) {
         if self.shown.map(|(_, shown)| shown) != Some(layout) {
             let (factory, columns) = match layout {
                 Layout::Grid => (&self.grid_cells, (2, 12)),
@@ -327,7 +417,49 @@ impl FeedView {
         if self.shown.map(|(revision, _)| revision) != Some(page.revision) {
             self.show(page);
         }
-        self.shown = Some(showing);
+        self.shown = Some((page.revision, layout));
+    }
+
+    /// Shows the field to narrow the entries down with, and moves to it.
+    pub(super) fn start_search(&self) {
+        self.search_bar.set_search_mode(true);
+        self.search.grab_focus();
+    }
+
+    /// Lets through only the cards that hold every word of `query`. The cards
+    /// stay as they are: only which of them are shown is worked out again.
+    fn apply_filter(&mut self, query: &str) {
+        let next = EntryFilter::new(query);
+        let change = {
+            let current = self.query.borrow();
+            if next == *current {
+                None
+            } else if next.narrows(&current) {
+                Some(gtk::FilterChange::MoreStrict)
+            } else if current.narrows(&next) {
+                Some(gtk::FilterChange::LessStrict)
+            } else {
+                Some(gtk::FilterChange::Different)
+            }
+        };
+        self.shown_filter = query.to_owned();
+        if let Some(change) = change {
+            *self.query.borrow_mut() = next;
+            self.filter.changed(change);
+            if self.matching.n_items() > 0 {
+                self.grid.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+            }
+        }
+        self.show_stack_page();
+    }
+
+    fn show_stack_page(&self) {
+        let page = if self.state_page == ENTRIES && self.matching.n_items() == 0 {
+            NO_MATCH
+        } else {
+            self.state_page
+        };
+        self.stack.set_visible_child_name(page);
     }
 
     fn show(&mut self, page: &FeedPage) {
@@ -357,12 +489,13 @@ impl FeedView {
             FeedState::Loaded(_) if cards.is_empty() => EMPTY,
             FeedState::Loaded(_) => ENTRIES,
         };
-        self.stack.set_visible_child_name(visible);
+        self.state_page = visible;
         let cells: Vec<glib::BoxedAnyObject> = cards
             .into_iter()
             .map(|card| glib::BoxedAnyObject::new(Rc::new(card)))
             .collect();
         self.cells.splice(0, self.cells.n_items(), &cells);
+        self.show_stack_page();
         self.show_facets(page);
     }
 
@@ -419,12 +552,26 @@ impl FeedView {
             .vadjustment()
             .filter(|scroll| scroll.upper() > 0.0)
             .map_or(0.0, |scroll| {
-                scroll.value() / scroll.upper() * f64::from(self.cells.n_items())
+                scroll.value() / scroll.upper() * f64::from(self.matching.n_items())
             });
+        // Covers are waited for only while a cell shows them.
+        let shown: Vec<(u32, Rc<Card>)> = self
+            .bound
+            .borrow()
+            .iter()
+            .filter_map(glib::WeakRef::upgrade)
+            .filter_map(|item| {
+                let card = item.item().and_downcast::<glib::BoxedAnyObject>()?;
+                let card = Rc::clone(&card.borrow::<Rc<Card>>());
+                Some((item.position(), card))
+            })
+            .collect();
         let distance = |url: &str| {
-            let cells = self.cover_cells.get(url).into_iter().flatten();
+            let cells = shown
+                .iter()
+                .filter(|(_, card)| card.cover.as_deref() == Some(url));
             cells
-                .map(|&cell| (f64::from(cell) - top).abs() as u64)
+                .map(|&(cell, _)| (f64::from(cell) - top).abs() as u64)
                 .min()
                 .unwrap_or(u64::MAX)
         };
@@ -451,8 +598,9 @@ impl FeedView {
         }
     }
 
+    /// Redraws the cells that show the card at `position` among all the cards.
     fn redraw(&self, position: u32) {
-        let Some((_, layout)) = self.shown else {
+        let (Some((_, layout)), Some(card)) = (self.shown, self.cells.item(position)) else {
             return;
         };
         let items: Vec<gtk::ListItem> = self
@@ -460,7 +608,7 @@ impl FeedView {
             .borrow()
             .iter()
             .filter_map(glib::WeakRef::upgrade)
-            .filter(|item| item.position() == position)
+            .filter(|item| item.item().as_ref() == Some(&card))
             .collect();
         for item in items {
             self.filler.fill(&item, layout);

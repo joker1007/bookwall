@@ -20,6 +20,7 @@ const GROUPS: [(&str, &[(&str, &str)]); 3] = [
         &[
             ("win.add-server", "サーバーを追加"),
             ("win.show-sidebar", "サイドバーの表示を切り替える"),
+            ("win.search", "絞り込み"),
         ],
     ),
     (

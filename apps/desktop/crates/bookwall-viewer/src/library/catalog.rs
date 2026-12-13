@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use bookwall_core::cache::PageCache;
-use bookwall_core::catalog::{Catalog, SortOrder, arrange};
+use bookwall_core::catalog::{Catalog, EntryFilter, SortOrder, arrange, searchable_text};
 use bookwall_core::disk_cache::DiskCache;
 use bookwall_core::opds::{Entry, Feed};
 use bookwall_core::page::PageImage;
@@ -64,6 +64,8 @@ pub struct FeedPage {
     pub(super) title: String,
     pub(super) state: FeedState,
     pub(super) sort: SortOrder,
+    /// What was typed to narrow the entries shown down.
+    pub(super) filter: String,
     /// Counts the changes to what the page shows.
     pub(super) revision: u64,
 }
@@ -87,6 +89,26 @@ impl FeedPage {
     #[must_use]
     pub fn sort(&self) -> SortOrder {
         self.sort
+    }
+
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    #[must_use]
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// The entries [`Self::entries`] gives that the filter lets through. Each
+    /// call works the entries' text out again: the feed view keeps its own.
+    #[must_use]
+    pub fn matching_entries(&self) -> Vec<(usize, &Entry)> {
+        let filter = EntryFilter::new(&self.filter);
+        let mut entries = self.entries();
+        entries.retain(|(_, entry)| filter.matches(&searchable_text(entry)));
+        entries
     }
 
     #[must_use]
