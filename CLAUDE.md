@@ -15,6 +15,18 @@
 
 - SQLiteを利用する。
 
+### コード調査 (rubydex MCP)
+
+- server の Ruby コードの定義・継承関係・参照箇所を調べる時は、rg より rubydex MCP (`mcp__rubydex__*`) を優先する
+  - `search_declarations`: クラス・モジュール・メソッド・定数の名前検索
+  - `get_declaration`: 完全修飾名 (例: `Scanners::LibraryScanner`, `Book#title()`) で詳細・祖先・メンバーを取得
+  - `get_descendants`: サブクラスや include 先の一覧
+  - `find_constant_references`: 定数の参照箇所 (リネーム・削除時の影響範囲調査)
+  - `get_file_declarations`: ファイル内の宣言一覧
+  - `find_dead_code_candidates`: 参照の無い宣言の候補 (メタプログラミング経由の利用は検出されないので削除前に要確認)
+- インデックスは MCP サーバー起動時に作られ、ファイル変更を追跡しない。編集後に最新の状態を調べたい時は `/mcp` から rubydex を再起動する
+- MCP の設定 (`.mcp.json`) はリポジトリルートで `BUNDLE_GEMFILE=server/Gemfile bundle exec rdx mcp server` を起動する
+
 ### 機能
 
 #### ライブラリ管理
@@ -145,3 +157,17 @@ OPDSを前提にした電子書籍リーダーアプリ。
   - EPUB, PDFの目次表示とページジャンプをサポートする
   - スマートフォン、タブレットなどの画面サイズに応じたレイアウトの最適化
   - ノッチや画面の切り欠きに対応するレイアウトの最適化
+
+## Desktop Application
+
+### コード調査 (rust-analyzer MCP)
+
+- apps/desktop の Rust コードで定義・参照・型を調べる時は、rg より rust-analyzer MCP (`mcp__rust-analyzer__rust_analyzer_*`) を優先する。rg は文字列やコメントの検索に限る
+  - `references`: 関数・型の使用箇所、シグネチャ変更の影響範囲
+  - `definition` / `hover`: 定義元とフィールド・型の確認 (hover は enum の変種の中身を省略する)
+  - `diagnostics`: 編集直後のエラー確認
+  - `symbols` / `rename` なども利用できる
+- 最初に `set_workspace` で apps/desktop を指定する
+- 位置指定の line / character は 0 始まりで、シンボル名の先頭位置を指定する
+- clippy / test は従来どおり cargo で実行する
+- MCP の設定 (`.mcp.json`) は `rust-analyzer-mcp` コマンドを起動する

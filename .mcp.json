@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "rust-analyzer": {
+      "command": "rust-analyzer-mcp"
+    },
+    "rubydex": {
+      "command": "bundle",
+      "args": ["exec", "rdx", "mcp", "server"],
+      "env": {
+        "BUNDLE_GEMFILE": "server/Gemfile"
+      }
+    }
+  }
+}
