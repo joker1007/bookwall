@@ -141,6 +141,10 @@ pub(super) struct FeedView {
     cover_cells: HashMap<String, Vec<u32>>,
     /// The cell that shows each book.
     book_cells: HashMap<String, u32>,
+    /// The cells bound to an item, to refresh in place: replacing an item in
+    /// the model while the grid scrolls makes it lose its place.
+    bound: Rc<RefCell<Vec<glib::WeakRef<gtk::ListItem>>>>,
+    filler: CellFiller,
 }
 
 impl FeedView {
@@ -276,6 +280,11 @@ impl FeedView {
         view.add_top_bar(&header);
         view.set_content(Some(&stack));
 
+        let filler = CellFiller {
+            covers: Rc::clone(covers),
+            cached: Rc::clone(cached),
+        };
+        let bound = Rc::default();
         Self {
             id: page.id,
             page: adw::NavigationPage::new(&view, page.title()),
@@ -283,8 +292,8 @@ impl FeedView {
             failure,
             grid,
             cells,
-            grid_cells: cell_factory(Layout::Grid, covers, cached, sender),
-            list_cells: cell_factory(Layout::List, covers, cached, sender),
+            grid_cells: cell_factory(Layout::Grid, &filler, &bound, sender),
+            list_cells: cell_factory(Layout::List, &filler, &bound, sender),
             sort,
             facets,
             facet_rows,
@@ -292,6 +301,8 @@ impl FeedView {
             shown: None,
             cover_cells: HashMap::new(),
             book_cells: HashMap::new(),
+            bound,
+            filler,
         }
     }
 
@@ -441,21 +452,60 @@ impl FeedView {
     }
 
     fn redraw(&self, position: u32) {
-        let cell = self.cells.item(position);
-        let Some(cell) = cell.and_downcast::<glib::BoxedAnyObject>() else {
+        let Some((_, layout)) = self.shown else {
             return;
         };
-        // A cell is bound again only when its item is another object.
-        let card = Rc::clone(&cell.borrow::<Rc<Card>>());
-        let renewed = glib::BoxedAnyObject::new(card);
-        self.cells.splice(position, 1, &[renewed]);
+        let items: Vec<gtk::ListItem> = self
+            .bound
+            .borrow()
+            .iter()
+            .filter_map(glib::WeakRef::upgrade)
+            .filter(|item| item.position() == position)
+            .collect();
+        for item in items {
+            self.filler.fill(&item, layout);
+        }
+    }
+}
+
+/// Fills a cell in with the card of its item.
+#[derive(Clone)]
+struct CellFiller {
+    covers: Rc<RefCell<Covers>>,
+    cached: Rc<RefCell<HashSet<String>>>,
+}
+
+impl CellFiller {
+    /// The cover the cell is still waiting for, if any.
+    fn fill(&self, item: &gtk::ListItem, layout: Layout) -> Option<String> {
+        let (Some(cell), Some(card)) = (
+            item.child().and_then(|root| Cell::of(&root, layout)),
+            item.item().and_downcast::<glib::BoxedAnyObject>(),
+        ) else {
+            return None;
+        };
+        let card = card.borrow::<Rc<Card>>();
+        let kept = card
+            .book
+            .as_ref()
+            .is_some_and(|book| self.cached.borrow().contains(book));
+        cell.show(&card, kept);
+        let url = card.cover.as_ref()?;
+        let texture = self.covers.borrow_mut().texture(url);
+        match texture {
+            Some(texture) => {
+                cell.show_cover(&texture);
+                None
+            }
+            None => Some(url.clone()),
+        }
     }
 }
 
 fn cell_factory(
     layout: Layout,
-    covers: &Rc<RefCell<Covers>>,
-    cached: &Rc<RefCell<HashSet<String>>>,
+    filler: &CellFiller,
+    bound: &Rc<RefCell<Vec<glib::WeakRef<gtk::ListItem>>>>,
     sender: &ComponentSender<LibraryWindow>,
 ) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
@@ -488,38 +538,25 @@ fn cell_factory(
         }
     });
     factory.connect_bind({
-        let (covers, cached, sender) = (Rc::clone(covers), Rc::clone(cached), sender.clone());
+        let (filler, bound, sender) = (filler.clone(), Rc::clone(bound), sender.clone());
         move |_, item| {
             let item = item
                 .downcast_ref::<gtk::ListItem>()
                 .expect("a grid view hands out list items");
-            let (Some(cell), Some(card)) = (
-                item.child().and_then(|root| Cell::of(&root, layout)),
-                item.item().and_downcast::<glib::BoxedAnyObject>(),
-            ) else {
-                return;
-            };
-            let card = card.borrow::<Rc<Card>>();
-            let kept = card
-                .book
-                .as_ref()
-                .is_some_and(|book| cached.borrow().contains(book));
-            cell.show(&card, kept);
-            let Some(url) = &card.cover else {
-                return;
-            };
-            let texture = covers.borrow_mut().texture(url);
-            match texture {
-                Some(texture) => cell.show_cover(&texture),
-                None => sender.input(LibraryInput::NeedCover(url.clone())),
+            bound.borrow_mut().push(item.downgrade());
+            if let Some(url) = filler.fill(item, layout) {
+                sender.input(LibraryInput::NeedCover(url));
             }
         }
     });
     factory.connect_unbind({
-        let sender = sender.clone();
+        let (bound, sender) = (Rc::clone(bound), sender.clone());
         move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>();
+            bound
+                .borrow_mut()
+                .retain(|bound| bound.upgrade().is_some_and(|bound| Some(&bound) != item));
             let card = item
-                .downcast_ref::<gtk::ListItem>()
                 .and_then(gtk::ListItem::item)
                 .and_downcast::<glib::BoxedAnyObject>();
             let cover = card.and_then(|card| card.borrow::<Rc<Card>>().cover.clone());
