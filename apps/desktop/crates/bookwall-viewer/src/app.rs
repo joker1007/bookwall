@@ -40,12 +40,13 @@ const REMOTE_CACHE_CAPACITY: u64 = 2 * 1024 * 1024 * 1024;
 const SYNC_GRACE: Duration = Duration::from_secs(5);
 
 /// Keyboard shortcuts of the application and window actions.
-const DEFAULT_ACCELS: [(&str, &[&str]); 29] = [
+const DEFAULT_ACCELS: [(&str, &[&str]); 30] = [
     ("app.open-file", &["<Control>o"]),
     ("app.open-folder", &["<Control><Shift>o"]),
     ("app.quit", &["<Control>q"]),
     ("window.close", &["<Control>w"]),
     ("win.add-server", &["<Control>n"]),
+    ("win.close-reader", &["q"]),
     ("win.toggle-fullscreen", &["F11", "f"]),
     ("win.toggle-menu", &["m"]),
     ("win.next-page", &["space", "Page_Down", "Down"]),
@@ -617,7 +618,7 @@ impl App {
 
 /// Closes a window as its close button would. `gtk::Window::close` ignores
 /// a window that was never put on screen.
-fn close_window(window: &adw::ApplicationWindow) {
+pub(crate) fn close_window(window: &adw::ApplicationWindow) {
     if window.is_realized() {
         window.close();
         return;

@@ -10,6 +10,7 @@ use relm4::{ComponentSender, adw};
 
 use super::page_view::PageView;
 use super::window::{ReaderInput, ReaderWindow, SettingKind};
+use crate::app::close_window;
 
 /// Zoom change of one wheel notch or key press.
 const ZOOM_STEP: f32 = 1.25;
@@ -27,6 +28,12 @@ pub(super) fn install_window_actions(
         }),
         action(sender, "toggle-menu", || ReaderInput::ToggleMenu),
         action(sender, "escape", || ReaderInput::Escape),
+        gio::ActionEntry::builder("close-reader")
+            .activate(|window: &adw::ApplicationWindow, _, _| {
+                let window = window.clone();
+                glib::idle_add_local_once(move || close_window(&window));
+            })
+            .build(),
     ]);
 }
 

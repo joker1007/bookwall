@@ -80,6 +80,18 @@ fn escape_backs_out_one_state_at_a_time() {
 }
 
 #[test]
+fn a_shortcut_closes_the_reader() {
+    let books = comic(3);
+    AppRobot::run(move |app| {
+        app.launch(books.path(), &["comic"]);
+        app.assert_shortcuts("win.close-reader", &["q"])
+            .assert_shortcuts("win.toggle-fullscreen", &["F11", "f"]);
+        app.reader(0).activate("close-reader");
+        app.await_reader_count(0);
+    });
+}
+
+#[test]
 fn a_shortcut_turns_spreads_on_and_off() {
     let books = comic(3);
     AppRobot::run(move |app| {
