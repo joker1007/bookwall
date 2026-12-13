@@ -6,12 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use bookwall_core::config::ConfigFile;
 use bookwall_core::local::LocalKind;
-use bookwall_core::reader::ReadingDirection;
+use bookwall_core::reader::{BookSettings, ReaderSession, Shown};
 use bookwall_core::store::Store;
 use bookwall_viewer::app::{App, Presentation};
 use bookwall_viewer::cli::Cli;
-use bookwall_viewer::reader::{ReaderInput, ReaderWindow};
+use bookwall_viewer::input_settings::InputSettings;
+use bookwall_viewer::reader::{ReaderInput, ReaderWindow, SettingChange};
 use clap::Parser;
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
@@ -28,7 +30,15 @@ pub struct AppRobot {
 impl AppRobot {
     /// Runs `scenario` against a fresh application that forgets its state afterwards.
     pub fn run(scenario: impl FnOnce(&AppRobot) + Send + UnwindSafe + 'static) {
-        Self::launch_app(None, scenario);
+        Self::launch_app(None, None, scenario);
+    }
+
+    /// Runs `scenario` against a fresh application configured by the file at `config`.
+    pub fn run_with_config(
+        config: &Path,
+        scenario: impl FnOnce(&AppRobot) + Send + UnwindSafe + 'static,
+    ) {
+        Self::launch_app(None, Some(config.to_owned()), scenario);
     }
 
     /// Runs `scenario` against a fresh application that keeps its state in `database`.
@@ -36,11 +46,12 @@ impl AppRobot {
         database: &Path,
         scenario: impl FnOnce(&AppRobot) + Send + UnwindSafe + 'static,
     ) {
-        Self::launch_app(Some(database.to_owned()), scenario);
+        Self::launch_app(Some(database.to_owned()), None, scenario);
     }
 
     fn launch_app(
         database: Option<PathBuf>,
+        config: Option<PathBuf>,
         scenario: impl FnOnce(&AppRobot) + Send + UnwindSafe + 'static,
     ) {
         static NEXT_ID: AtomicU32 = AtomicU32::new(0);
@@ -58,8 +69,11 @@ impl AppRobot {
                 Some(path) => Store::open(path).expect("the test database opens"),
                 None => Store::in_memory().expect("an in-memory database opens"),
             };
+            let input = config.map_or_else(InputSettings::default, |path| {
+                InputSettings::load(ConfigFile::new(path))
+            });
             let robot = AppRobot {
-                app: App::new(&gtk_app, Presentation::Hidden, store),
+                app: App::new(&gtk_app, Presentation::Hidden, store, input),
                 gtk_app,
             };
             scenario(&robot);
@@ -88,6 +102,13 @@ impl AppRobot {
     pub fn activate(&self, action: &str) -> &Self {
         self.gtk_app.activate_action(action, None);
         settle();
+        self
+    }
+
+    /// Asserts the keyboard shortcuts of an action, named with its scope.
+    pub fn assert_shortcuts(&self, action: &str, keys: &[&str]) -> &Self {
+        let actual = self.gtk_app.accels_for_action(action);
+        assert_eq!(actual, keys, "shortcuts of {action}");
         self
     }
 
@@ -129,21 +150,28 @@ impl ReaderRobot {
         self
     }
 
-    pub fn choose_direction(&self, direction: ReadingDirection) -> &Self {
-        let target = direction.as_str().to_variant();
-        ActionGroupExt::activate_action(&self.window, "direction", Some(&target));
-        settle();
-        self
+    pub fn change_setting(&self, change: SettingChange) -> &Self {
+        self.send(ReaderInput::ChangeSetting(change))
     }
 
     /// Jumps to a page, counted from 0.
     pub fn go_to(&self, page: usize) -> &Self {
+        self.send(ReaderInput::GoTo(page))
+    }
+
+    /// Gives the page area a size, which a window that is not on screen never gets.
+    pub fn resize(&self, width: i32, height: i32) -> &Self {
+        self.send(ReaderInput::ViewportResized(width, height))
+    }
+
+    /// Sends the reader an input, as a pointer gesture or a widget would.
+    pub fn send(&self, input: ReaderInput) -> &Self {
         self.app.with_readers(|readers| {
             let reader = readers
                 .iter()
                 .find(|reader| *reader.widget() == self.window)
                 .expect("the reader window is still open");
-            reader.sender().emit(ReaderInput::GoTo(page));
+            reader.sender().emit(input);
         });
         settle();
         self
@@ -164,24 +192,98 @@ impl ReaderRobot {
 
     /// Asserts the current page, counted from 0, and the number of pages.
     pub fn assert_page(&self, page: usize, count: usize) -> &Self {
-        let actual = self.inspect(|reader| (reader.current_page(), reader.page_count()));
-        assert_eq!(actual, (Some(page), Some(count)), "(page, page count)");
+        let actual = self.session(|session| (session.current_page(), session.page_count()));
+        assert_eq!(actual, (page, count), "(page, page count)");
         self
     }
 
     /// Asserts the book is not one that is read page by page.
     pub fn assert_no_pages(&self) -> &Self {
-        assert_eq!(self.inspect(ReaderWindow::page_count), None, "page count");
+        assert!(
+            self.inspect(|reader| reader.session().is_none()),
+            "no pages"
+        );
         self
     }
 
-    /// Waits until the page on screen is the image `width` pixels wide.
+    pub fn assert_shown(&self, shown: Shown) -> &Self {
+        assert_eq!(self.session(ReaderSession::shown), shown, "shown");
+        self
+    }
+
+    pub fn assert_settings(&self, settings: BookSettings) -> &Self {
+        assert_eq!(self.session(ReaderSession::settings), settings, "settings");
+        self
+    }
+
+    pub fn assert_zoomed(&self, zoomed: bool) -> &Self {
+        assert_eq!(self.session(ReaderSession::is_zoomed), zoomed, "zoomed");
+        self
+    }
+
+    pub fn assert_menu_visible(&self, visible: bool) -> &Self {
+        let actual = self.inspect(ReaderWindow::is_menu_visible);
+        assert_eq!(actual, visible, "menu visible");
+        self
+    }
+
+    /// Waits until the current page is loaded and its image is `width` pixels wide.
     pub fn await_displayed_width(&self, width: i32) -> &Self {
-        let shown = || self.inspect(|reader| reader.displayed_size().map(|(width, _)| width));
+        let shown = || {
+            self.inspect(|reader| {
+                let page = reader.session()?.current_page();
+                reader.page_size(page).map(|(width, _)| width)
+            })
+        };
         wait_until(&format!("a page {width} px wide is displayed"), || {
             shown() == Some(width)
         });
         self
+    }
+
+    /// Waits until exactly `pages` are drawn, in any order.
+    pub fn await_drawn_pages(&self, pages: &[usize]) -> &Self {
+        let drawn = || {
+            let mut drawn: Vec<usize> = self
+                .inspect(ReaderWindow::displayed)
+                .iter()
+                .map(|placement| placement.page)
+                .collect();
+            drawn.sort_unstable();
+            drawn
+        };
+        wait_until(&format!("pages {pages:?} are drawn"), || drawn() == pages);
+        self
+    }
+
+    pub fn assert_thumbnail_grid_visible(&self, visible: bool) -> &Self {
+        let actual = self.inspect(ReaderWindow::is_thumbnail_grid_visible);
+        assert_eq!(actual, visible, "thumbnail grid visible");
+        self
+    }
+
+    /// Asserts which page the slider's preview shows, counted from 0.
+    pub fn assert_scrub_preview(&self, page: Option<usize>) -> &Self {
+        let actual = self.inspect(ReaderWindow::scrub_preview);
+        assert_eq!(actual, page, "scrub preview");
+        self
+    }
+
+    /// Waits until the slider's preview has gone away.
+    pub fn await_scrub_preview_hidden(&self) -> &Self {
+        wait_until("the scrub preview is hidden", || {
+            self.inspect(|reader| reader.scrub_preview().is_none())
+        });
+        self
+    }
+
+    /// Waits for the thumbnail of a page and returns its pixel size.
+    pub fn await_thumbnail(&self, page: usize) -> (i32, i32) {
+        wait_until(&format!("the thumbnail of page {page} is loaded"), || {
+            self.inspect(|reader| reader.thumbnail_size(page).is_some())
+        });
+        self.inspect(|reader| reader.thumbnail_size(page))
+            .expect("the thumbnail was just loaded")
     }
 
     /// Waits until the current page is reported as unloadable.
@@ -192,16 +294,14 @@ impl ReaderRobot {
         self
     }
 
-    pub fn assert_direction(&self, direction: ReadingDirection) -> &Self {
-        let actual = self.inspect(|reader| reader.settings().map(|settings| settings.direction));
-        assert_eq!(actual, Some(direction), "reading direction");
-        self
-    }
-
     pub fn assert_fullscreen(&self, fullscreen: bool) -> &Self {
         let actual = self.inspect(ReaderWindow::is_fullscreen);
         assert_eq!(actual, fullscreen, "fullscreen");
         self
+    }
+
+    fn session<R>(&self, read: impl FnOnce(&ReaderSession) -> R) -> R {
+        self.inspect(|reader| read(reader.session().expect("the book has pages")))
     }
 
     fn inspect<R>(&self, read: impl FnOnce(&ReaderWindow) -> R) -> R {

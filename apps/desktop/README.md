@@ -34,6 +34,26 @@ bookwall-viewer scans/                   # ディレクトリ直下の画像を�
 ## データの保存先
 
 - 読書位置と書籍ごとの設定: `$XDG_DATA_HOME/bookwall/bookwall.db` (SQLite)
+- クリック操作とキー割り当て: `$XDG_CONFIG_HOME/bookwall/config.toml`
+
+## 設定ファイル
+
+```toml
+# 左右のクリック領域の動作。左→右読みでの配置で書き、右→左読みでは左右が入れ替わる。
+# none / toggle-menu / previous / next / previous-single / next-single /
+# previous-continuous / next-continuous
+[click_zones]
+left = "previous"
+right = "next"
+
+# アクションごとのキー (GTK のアクセラレータ表記)。書いたアクションだけ既定値を置き換える。
+[keys]
+next-page = ["space", "j"]
+toggle-fullscreen = "F11"
+show-thumbnails = []          # 割り当てなし
+```
+
+クリック領域はリーダーの設定パネルからも変更できる。キーを割り当てられるアクション名と既定値は `crates/bookwall-viewer/src/app.rs` の `DEFAULT_ACCELS` を参照。
 
 ## テスト方針
 
@@ -43,3 +63,4 @@ bookwall-viewer scans/                   # ディレクトリ直下の画像を�
 
 - Phase 1: workspace 基盤、CLI、ウィンドウ管理、CI、Robot テスト基盤 ✅
 - Phase 2: ローカル画像リーダー (zip / cbz / 画像ディレクトリ / 単体画像)、キー・マウス操作、ページ先読みキャッシュ、書籍ごとの位置と設定の保存 ✅
+- Phase 3: 見開き・オフセット調整、表示モード (全体 / 高さ合わせ / 横長分割)、ズーム、ページスライダーとプレビュー、サムネイル一覧、クリック領域とキー割り当てのカスタマイズ ✅

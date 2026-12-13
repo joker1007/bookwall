@@ -45,6 +45,12 @@ pub struct BookSettings {
 #[error("unknown setting value: {0}")]
 pub struct ParseSettingError(String);
 
+impl ParseSettingError {
+    pub(super) fn new(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
 /// Gives an enum a stable textual form for storage, shared with the Android
 /// app's column values.
 macro_rules! stored_names {
@@ -64,7 +70,7 @@ macro_rules! stored_names {
             fn from_str(value: &str) -> Result<Self, Self::Err> {
                 match value {
                     $($name => Ok(Self::$variant),)+
-                    other => Err(ParseSettingError(other.to_owned())),
+                    other => Err(ParseSettingError::new(other)),
                 }
             }
         }

@@ -2,5 +2,6 @@
 
 pub mod app;
 pub mod cli;
+pub mod input_settings;
 pub mod library;
 pub mod reader;

@@ -30,6 +30,15 @@ pub trait PageSource: Debug + Send + Sync {
     /// Fails when the index is out of range or the page cannot be read or decoded.
     fn load_page(&self, index: usize) -> Result<PageImage, PageError>;
 
+    /// Loads the page at `index` scaled down to fit a square of `max_side` pixels.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::load_page`] does.
+    fn load_thumbnail(&self, index: usize, max_side: u32) -> Result<PageImage, PageError> {
+        Ok(self.load_page(index)?.into_thumbnail(max_side))
+    }
+
     /// Index of the page called `name`.
     fn page_index(&self, name: &str) -> Option<usize> {
         (0..self.page_count()).find(|&index| self.page_name(index) == Some(name))

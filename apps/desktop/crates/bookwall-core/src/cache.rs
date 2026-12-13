@@ -66,6 +66,12 @@ impl<K: Hash + Eq + Clone, V> PageCache<K, V> {
         Some(&entry.value)
     }
 
+    /// Looks a value up without marking it as used.
+    #[must_use]
+    pub fn peek(&self, key: &K) -> Option<&V> {
+        self.entries.get(key).map(|entry| &entry.value)
+    }
+
     #[must_use]
     pub fn contains(&self, key: &K) -> bool {
         self.entries.contains_key(key)

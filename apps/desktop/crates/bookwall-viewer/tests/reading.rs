@@ -5,10 +5,18 @@ mod robot;
 
 use std::fs;
 
-use bookwall_core::reader::ReadingDirection;
+use bookwall_core::reader::{BookSettings, ReadingDirection};
+use bookwall_viewer::reader::SettingChange;
 use fixtures::page_width;
 use robot::AppRobot;
 use tempfile::TempDir;
+
+fn ltr() -> BookSettings {
+    BookSettings {
+        direction: ReadingDirection::Ltr,
+        ..BookSettings::default()
+    }
+}
 
 fn comic(pages: usize) -> TempDir {
     let dir = TempDir::new().expect("tempdir");
@@ -57,13 +65,13 @@ fn arrow_keys_follow_the_reading_direction() {
     AppRobot::run(move |app| {
         app.launch(books.path(), &["comic.cbz"]);
         app.reader(0)
-            .assert_direction(ReadingDirection::Rtl)
+            .assert_settings(BookSettings::default())
             .activate("go-left")
             .assert_page(1, 5)
             .activate("go-right")
             .assert_page(0, 5)
-            .choose_direction(ReadingDirection::Ltr)
-            .assert_direction(ReadingDirection::Ltr)
+            .change_setting(SettingChange::Direction(ReadingDirection::Ltr))
+            .assert_settings(ltr())
             .activate("go-right")
             .assert_page(1, 5)
             .activate("go-left")
@@ -128,7 +136,9 @@ fn position_and_direction_are_restored_on_reopen() {
         move |app| {
             app.launch(&cwd, &["comic.cbz"]);
             let reader = app.reader(0);
-            reader.choose_direction(ReadingDirection::Ltr).go_to(6);
+            reader
+                .change_setting(SettingChange::Direction(ReadingDirection::Ltr))
+                .go_to(6);
             reader.close();
         }
     });
@@ -136,7 +146,7 @@ fn position_and_direction_are_restored_on_reopen() {
         app.launch(books.path(), &["comic.cbz"]);
         app.reader(0)
             .assert_page(6, 10)
-            .assert_direction(ReadingDirection::Ltr)
+            .assert_settings(ltr())
             .await_displayed_width(page_width(6));
     });
 }

@@ -80,6 +80,7 @@ dependencies = [
  "rusqlite",
  "tempfile",
  "thiserror",
+ "toml_edit",
  "zip",
 ]
 
@@ -1431,6 +1432,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

@@ -5,6 +5,7 @@ use std::fmt;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 
+use bookwall_core::config::ConfigFile;
 use bookwall_core::dirs::{AppDirs, PlatformDirs};
 use bookwall_core::local::{LocalBook, LocalTarget, ResolveError};
 use bookwall_core::source::OpenError;
@@ -15,12 +16,44 @@ use relm4::gtk::{gio, glib};
 use relm4::{Component, ComponentController, Controller, RelmApp, adw, gtk};
 
 use crate::cli::Cli;
+use crate::input_settings::InputSettings;
 use crate::library::LibraryWindow;
 use crate::reader::{ReaderInit, ReaderWindow};
 
 pub const APP_ID: &str = "net.joker1007.bookwall.Viewer";
 
 const DATABASE_FILE: &str = "bookwall.db";
+const CONFIG_FILE: &str = "config.toml";
+
+/// Keyboard shortcuts of the application and window actions.
+const DEFAULT_ACCELS: [(&str, &[&str]); 26] = [
+    ("app.open-file", &["<Control>o"]),
+    ("app.open-folder", &["<Control><Shift>o"]),
+    ("app.quit", &["<Control>q"]),
+    ("window.close", &["<Control>w"]),
+    ("win.toggle-fullscreen", &["F11", "f"]),
+    ("win.toggle-menu", &["m"]),
+    ("win.next-page", &["space", "Page_Down", "Down"]),
+    ("win.previous-page", &["BackSpace", "Page_Up", "Up"]),
+    ("win.go-left", &["Left"]),
+    ("win.go-right", &["Right"]),
+    ("win.go-left-single", &["<Shift>Left"]),
+    ("win.go-right-single", &["<Shift>Right"]),
+    ("win.go-left-continuous", &["<Control>Left"]),
+    ("win.go-right-continuous", &["<Control>Right"]),
+    ("win.first-page", &["Home"]),
+    ("win.last-page", &["End"]),
+    ("win.zoom-in", &["plus", "equal", "KP_Add"]),
+    ("win.zoom-out", &["minus", "KP_Subtract"]),
+    ("win.zoom-reset", &["0", "KP_0"]),
+    ("win.nudge-offset", &["o"]),
+    ("win.show-thumbnails", &["t"]),
+    ("win.show-settings", &["comma"]),
+    ("win.cycle-direction", &["d"]),
+    ("win.cycle-spread-mode", &["s"]),
+    ("win.cycle-fit-mode", &["w"]),
+    ("win.escape", &["Escape"]),
+];
 
 /// Whether windows are put on screen. Tests drive hidden windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,15 +78,24 @@ pub fn run() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
-    let app = App::new(&gtk_app, Presentation::Visible, open_store());
+    let dirs = PlatformDirs::new();
+    let input = dirs.as_ref().map_or_else(InputSettings::default, |dirs| {
+        InputSettings::load(ConfigFile::new(dirs.config_dir().join(CONFIG_FILE)))
+    });
+    let app = App::new(
+        &gtk_app,
+        Presentation::Visible,
+        open_store(dirs.as_ref()),
+        input,
+    );
     gtk_app.connect_command_line(move |_, command_line| app.handle_command_line(command_line));
     gtk_app.run()
 }
 
 /// Opens the user's database, falling back to one that lasts for this run
 /// so the viewer still works when the data directory is unusable.
-fn open_store() -> Store {
-    let persistent = PlatformDirs::new().and_then(|dirs| {
+fn open_store(dirs: Option<&PlatformDirs>) -> Store {
+    let persistent = dirs.and_then(|dirs| {
         let path = dirs.data_dir().join(DATABASE_FILE);
         Store::open(&path)
             .inspect_err(
@@ -76,6 +118,7 @@ struct Inner {
     gtk_app: adw::Application,
     presentation: Presentation,
     store: Rc<Store>,
+    input: Rc<InputSettings>,
     library: RefCell<Option<Controller<LibraryWindow>>>,
     readers: RefCell<Vec<Controller<ReaderWindow>>>,
 }
@@ -91,7 +134,12 @@ impl fmt::Debug for App {
 
 impl App {
     #[must_use]
-    pub fn new(gtk_app: &adw::Application, presentation: Presentation, store: Store) -> Self {
+    pub fn new(
+        gtk_app: &adw::Application,
+        presentation: Presentation,
+        store: Store,
+        input: InputSettings,
+    ) -> Self {
         // Components look the application up through relm4's global.
         let _: RelmApp<()> = RelmApp::from_app(gtk_app.clone());
         let app = Self {
@@ -99,6 +147,7 @@ impl App {
                 gtk_app: gtk_app.clone(),
                 presentation,
                 store: Rc::new(store),
+                input: Rc::new(input),
                 library: RefCell::new(None),
                 readers: RefCell::new(Vec::new()),
             }),
@@ -194,6 +243,7 @@ impl App {
             target,
             book,
             store: Rc::clone(&self.inner.store),
+            input: Rc::clone(&self.inner.input),
             start_page,
             fullscreen,
         };
@@ -269,21 +319,40 @@ impl App {
             .build();
         gtk_app.add_action_entries([open_file, open_folder, show_library, quit]);
 
-        let accels: [(&str, &[&str]); 11] = [
-            ("app.open-file", &["<Control>o"]),
-            ("app.open-folder", &["<Control><Shift>o"]),
-            ("app.quit", &["<Control>q"]),
-            ("window.close", &["<Control>w"]),
-            ("win.toggle-fullscreen", &["F11", "f"]),
-            ("win.next-page", &["space", "Page_Down", "Down"]),
-            ("win.previous-page", &["BackSpace", "Page_Up", "Up"]),
-            ("win.go-left", &["Left"]),
-            ("win.go-right", &["Right"]),
-            ("win.first-page", &["Home"]),
-            ("win.last-page", &["End"]),
-        ];
-        for (action, keys) in accels {
-            gtk_app.set_accels_for_action(action, keys);
+        self.install_accels();
+    }
+
+    /// Gives the actions their shortcuts: the user's where configured, the
+    /// defaults elsewhere. Actions are configured by their name without the
+    /// `app.` or `win.` scope.
+    fn install_accels(&self) {
+        let input = &self.inner.input;
+        let name_of =
+            |action: &'static str| action.split_once('.').map_or(action, |(_, name)| name);
+        for (action, defaults) in DEFAULT_ACCELS {
+            let keys: Vec<&str> = match input.keys_for(name_of(action)) {
+                None => defaults.to_vec(),
+                Some(keys) => keys
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|key| {
+                        let valid = gtk::accelerator_parse(*key).is_some();
+                        if !valid {
+                            tracing::warn!(action = name_of(action), key, "not a key name");
+                        }
+                        valid
+                    })
+                    .collect(),
+            };
+            self.inner.gtk_app.set_accels_for_action(action, &keys);
+        }
+        for name in input.configured_actions() {
+            if !DEFAULT_ACCELS
+                .iter()
+                .any(|(action, _)| name_of(action) == name)
+            {
+                tracing::warn!(action = name, "no action of this name takes a shortcut");
+            }
         }
     }
 

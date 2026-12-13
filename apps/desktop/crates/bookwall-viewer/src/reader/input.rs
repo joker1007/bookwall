@@ -1,0 +1,184 @@
+//! Keyboard actions and pointer gestures of the reader.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use bookwall_core::reader::{ClickZone, ReaderAction, Side, StepSize};
+use relm4::adw::prelude::*;
+use relm4::gtk::{self, gdk, gio, glib};
+use relm4::{ComponentSender, adw};
+
+use super::page_view::PageView;
+use super::window::{ReaderInput, ReaderWindow, SettingKind};
+
+/// Zoom change of one wheel notch or key press.
+const ZOOM_STEP: f32 = 1.25;
+/// Pointer travel, in pixels, after which a press is a drag and not a click.
+const DRAG_THRESHOLD: f64 = 4.0;
+
+/// Window actions that work for every kind of book.
+pub(super) fn install_window_actions(
+    window: &adw::ApplicationWindow,
+    sender: &ComponentSender<ReaderWindow>,
+) {
+    window.add_action_entries([
+        action(sender, "toggle-fullscreen", || {
+            ReaderInput::ToggleFullscreen
+        }),
+        action(sender, "toggle-menu", || ReaderInput::ToggleMenu),
+        action(sender, "escape", || ReaderInput::Escape),
+    ]);
+}
+
+/// Window actions for books that are read page by page.
+pub(super) fn install_page_actions(
+    window: &adw::ApplicationWindow,
+    sender: &ComponentSender<ReaderWindow>,
+) {
+    use ReaderInput::{Perform, Side as ToSide, Zoom};
+    window.add_action_entries([
+        action(sender, "next-page", || Perform(ReaderAction::Next)),
+        action(sender, "previous-page", || Perform(ReaderAction::Previous)),
+        action(sender, "first-page", || Perform(ReaderAction::First)),
+        action(sender, "last-page", || Perform(ReaderAction::Last)),
+        action(sender, "go-left", || ToSide(Side::Left, StepSize::Slot)),
+        action(sender, "go-right", || ToSide(Side::Right, StepSize::Slot)),
+        action(sender, "go-left-single", || {
+            ToSide(Side::Left, StepSize::Single)
+        }),
+        action(sender, "go-right-single", || {
+            ToSide(Side::Right, StepSize::Single)
+        }),
+        action(sender, "go-left-continuous", || {
+            ToSide(Side::Left, StepSize::Continuous)
+        }),
+        action(sender, "go-right-continuous", || {
+            ToSide(Side::Right, StepSize::Continuous)
+        }),
+        action(sender, "zoom-in", || Zoom {
+            factor: ZOOM_STEP,
+            anchor: None,
+        }),
+        action(sender, "zoom-out", || Zoom {
+            factor: 1.0 / ZOOM_STEP,
+            anchor: None,
+        }),
+        action(sender, "zoom-reset", || ReaderInput::ZoomReset),
+        action(sender, "nudge-offset", || ReaderInput::NudgeOffset),
+        action(sender, "show-thumbnails", || ReaderInput::ToggleThumbnails),
+        action(sender, "cycle-direction", || {
+            ReaderInput::CycleSetting(SettingKind::Direction)
+        }),
+        action(sender, "cycle-spread-mode", || {
+            ReaderInput::CycleSetting(SettingKind::SpreadMode)
+        }),
+        action(sender, "cycle-fit-mode", || {
+            ReaderInput::CycleSetting(SettingKind::FitMode)
+        }),
+    ]);
+}
+
+fn action(
+    sender: &ComponentSender<ReaderWindow>,
+    name: &'static str,
+    input: fn() -> ReaderInput,
+) -> gio::ActionEntry<adw::ApplicationWindow> {
+    let sender = sender.clone();
+    gio::ActionEntry::builder(name)
+        .activate(move |_: &adw::ApplicationWindow, _, _| sender.input(input()))
+        .build()
+}
+
+/// Clicks in the thirds of the page, dragging to pan, the wheel to turn
+/// pages and Ctrl+wheel to zoom at the pointer.
+pub(super) fn install_pointer_input(page_view: &PageView, sender: &ComponentSender<ReaderWindow>) {
+    page_view.connect_resized({
+        let sender = sender.clone();
+        move |width, height| sender.input(ReaderInput::ViewportResized(width, height))
+    });
+
+    let dragged = Rc::new(Cell::new(false));
+    let drag = gtk::GestureDrag::new();
+    let last_offset = Rc::new(Cell::new((0.0, 0.0)));
+    drag.connect_drag_begin({
+        let (dragged, last_offset) = (dragged.clone(), last_offset.clone());
+        move |_, _, _| {
+            dragged.set(false);
+            last_offset.set((0.0, 0.0));
+        }
+    });
+    drag.connect_drag_update({
+        let (sender, dragged) = (sender.clone(), dragged.clone());
+        move |_, x, y| {
+            if !dragged.get() && x.hypot(y) < DRAG_THRESHOLD {
+                return;
+            }
+            dragged.set(true);
+            let (last_x, last_y) = last_offset.replace((x, y));
+            sender.input(ReaderInput::Drag {
+                dx: (x - last_x) as f32,
+                dy: (y - last_y) as f32,
+            });
+        }
+    });
+    page_view.add_controller(drag);
+
+    let click = gtk::GestureClick::new();
+    click.connect_released({
+        let sender = sender.clone();
+        move |gesture, _, x, _| {
+            if dragged.get() {
+                return;
+            }
+            if let Some(widget) = gesture.widget() {
+                let zone = ClickZone::at(x, f64::from(widget.width()));
+                sender.input(ReaderInput::Click(zone));
+            }
+        }
+    });
+    page_view.add_controller(click);
+
+    let pointer = Rc::new(Cell::new(None));
+    let motion = gtk::EventControllerMotion::new();
+    motion.connect_motion({
+        let pointer = pointer.clone();
+        move |_, x, y| pointer.set(Some((x as f32, y as f32)))
+    });
+    motion.connect_leave({
+        let pointer = pointer.clone();
+        move |_| pointer.set(None)
+    });
+    page_view.add_controller(motion);
+
+    // Touchpads report fractions of a notch; a page turns once they add up to one.
+    let scrolled = Cell::new(0.0);
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    scroll.connect_scroll({
+        let sender = sender.clone();
+        move |controller, _, dy| {
+            let zooming = controller
+                .current_event_state()
+                .contains(gdk::ModifierType::CONTROL_MASK);
+            if zooming {
+                sender.input(ReaderInput::Zoom {
+                    factor: ZOOM_STEP.powf(-dy as f32),
+                    anchor: pointer.get(),
+                });
+                return glib::Propagation::Stop;
+            }
+            let total: f64 = scrolled.get() + dy;
+            let notches = total.trunc();
+            scrolled.set(total - notches);
+            let turn = if notches > 0.0 {
+                ReaderAction::Next
+            } else {
+                ReaderAction::Previous
+            };
+            for _ in 0..notches.abs() as u32 {
+                sender.input(ReaderInput::Perform(turn));
+            }
+            glib::Propagation::Stop
+        }
+    });
+    page_view.add_controller(scroll);
+}

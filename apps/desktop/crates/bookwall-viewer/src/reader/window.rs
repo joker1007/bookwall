@@ -1,29 +1,28 @@
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
-use bookwall_core::cache::PageCache;
 use bookwall_core::local::{LocalBook, LocalKind, LocalTarget};
-use bookwall_core::page::{PageImage, PixelFormat};
 use bookwall_core::reader::{
-    BookSettings, NavAction, ReaderSession, ReadingDirection, Side, prefetch_order,
+    ClickZone, FitMode, Outcome, Placement, ReaderAction, ReaderSession, ReadingDirection, Side,
+    Size, SpreadMode, StepSize,
 };
-use bookwall_core::source::PageSource;
-use bookwall_core::store::{BookKey, SavedReaderState, Store};
+use bookwall_core::store::{BookKey, Store};
 use relm4::adw::prelude::*;
 use relm4::gtk::{self, gdk, gio, glib};
 use relm4::{Component, ComponentParts, ComponentSender, adw};
 
-use super::page_view::PageView;
-use super::progress::ProgressSaver;
+use crate::input_settings::InputSettings;
 
-/// Pages decoded ahead of and behind the current one.
-const PREFETCH_AHEAD: usize = 4;
-const PREFETCH_BEHIND: usize = 1;
-/// Memory spent on decoded pages per reader window, in bytes. A page costs
-/// width x height x 3 or 4, so this holds the prefetch window of ordinary scans.
-const PAGE_CACHE_BUDGET: usize = 512 * 1024 * 1024;
+use super::input;
+use super::page_view::PageView;
+use super::pages::{PageLoaded, Pages};
+use super::progress::ProgressSaver;
+use super::settings_panel::SettingsPanel;
+use super::thumbnail_grid::ThumbnailGrid;
+use super::thumbnails::{SharedThumbnails, ThumbnailLoaded, Thumbnails};
+
+/// How long the slider's page preview stays after the slider stops moving.
+const SCRUB_PREVIEW_LINGER: Duration = Duration::from_millis(900);
 
 /// What a reader window is opened with.
 #[derive(Debug)]
@@ -31,6 +30,7 @@ pub struct ReaderInit {
     pub target: LocalTarget,
     pub book: LocalBook,
     pub store: Rc<Store>,
+    pub input: Rc<InputSettings>,
     /// Page to start on, counted from 0; overrides the saved position.
     pub start_page: Option<usize>,
     pub fullscreen: bool,
@@ -40,60 +40,92 @@ pub struct ReaderInit {
 pub struct ReaderWindow {
     target: LocalTarget,
     fullscreen: bool,
+    /// Whether the header bar and the page slider are shown over the page.
+    menu_visible: bool,
+    thumbnails_visible: bool,
+    /// The page the slider is being dragged to, while its preview is shown.
+    scrub: Option<Scrub>,
+    scrub_serial: u64,
+    input: Rc<InputSettings>,
     pages: Option<Pages>,
+    thumbnails: Option<SharedThumbnails>,
 }
 
-/// The state of an image-based book being read.
-struct Pages {
-    source: Arc<dyn PageSource>,
-    session: ReaderSession,
-    cache: PageCache<usize, gdk::Texture>,
-    /// Pages being loaded by a worker.
-    pending: HashSet<usize>,
-    /// Pages that could not be loaded, with the reason.
-    failed: HashMap<usize, String>,
-    /// The current page, shared with workers so they can skip stale requests.
-    focus: Arc<AtomicUsize>,
-    /// The texture of the current page, once it is loaded.
-    displayed: Option<gdk::Texture>,
-    saver: Rc<ProgressSaver>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Scrub {
+    page: usize,
+    serial: u64,
 }
 
-impl std::fmt::Debug for Pages {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Pages")
-            .field("session", &self.session)
-            .field("pending", &self.pending)
-            .finish_non_exhaustive()
-    }
+/// A change to one of the book's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingChange {
+    Direction(ReadingDirection),
+    SpreadMode(SpreadMode),
+    FitMode(FitMode),
+    WideSingle(bool),
+}
+
+/// A setting that a keyboard shortcut steps through its values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingKind {
+    Direction,
+    SpreadMode,
+    FitMode,
 }
 
 #[derive(Debug)]
 pub enum ReaderInput {
-    Navigate(NavAction),
-    /// An arrow key or a click on one side of the page.
-    Side(Side),
+    Perform(ReaderAction),
+    /// An arrow key toward one side.
+    Side(Side, StepSize),
+    /// A click in a third of the page area.
+    Click(ClickZone),
     /// Jump to a page, counted from 0.
     GoTo(usize),
-    SetDirection(ReadingDirection),
+    /// The page slider was moved to a page, counted from 0.
+    Scrub(usize),
+    /// The slider has rested since the scrub with this serial number.
+    ScrubRested(u64),
+    ChangeSetting(SettingChange),
+    /// Give the click zone on a side an action, for every window. Sides are
+    /// those of left-to-right reading.
+    AssignClickZone(Side, ReaderAction),
+    /// Step a setting to its next value.
+    CycleSetting(SettingKind),
+    /// Shift spread pairing by one page.
+    NudgeOffset,
+    /// The page area changed size, in logical pixels.
+    ViewportResized(i32, i32),
+    /// Zoom by a factor, about a point of the page area or its center.
+    Zoom {
+        factor: f32,
+        anchor: Option<(f32, f32)>,
+    },
+    ZoomReset,
+    /// The pointer dragged the page by this distance.
+    Drag {
+        dx: f32,
+        dy: f32,
+    },
+    ToggleThumbnails,
+    /// A page was picked in the thumbnail grid.
+    SelectThumbnail(usize),
+    /// Make sure the thumbnail of a page is loaded.
+    RequestThumbnail(usize),
+    /// Back out of the innermost temporary state.
+    Escape,
+    ToggleMenu,
     ToggleFullscreen,
     /// The window manager changed the fullscreen state.
     FullscreenChanged(bool),
 }
 
-/// The result of loading a page on a worker thread.
+/// Work finished on a worker thread.
 #[derive(Debug)]
-pub struct PageLoaded {
-    index: usize,
-    outcome: LoadOutcome,
-}
-
-#[derive(Debug)]
-enum LoadOutcome {
-    Loaded(PageImage),
-    Failed(String),
-    /// The reader had moved away before the page was decoded.
-    Skipped,
+pub enum ReaderCommand {
+    Page(PageLoaded),
+    Thumbnail(ThumbnailLoaded),
 }
 
 #[derive(Debug)]
@@ -101,8 +133,19 @@ pub struct ReaderWidgets {
     window: adw::ApplicationWindow,
     toolbar: adw::ToolbarView,
     title: adw::WindowTitle,
-    page_view: Option<PageView>,
+    /// The widgets of a book that is read page by page.
+    pages: Option<PageWidgets>,
+}
+
+#[derive(Debug)]
+struct PageWidgets {
+    page_view: PageView,
     error: gtk::Label,
+    slider: gtk::Scale,
+    position: gtk::Label,
+    preview: ScrubPreview,
+    settings: SettingsPanel,
+    thumbnails: ThumbnailGrid,
 }
 
 impl ReaderWindow {
@@ -116,44 +159,62 @@ impl ReaderWindow {
         self.fullscreen
     }
 
-    /// The current page counted from 0, for a book that is read page by page.
     #[must_use]
-    pub fn current_page(&self) -> Option<usize> {
-        self.pages
-            .as_ref()
-            .map(|pages| pages.session.current_page())
+    pub fn is_menu_visible(&self) -> bool {
+        self.menu_visible
     }
 
     #[must_use]
-    pub fn page_count(&self) -> Option<usize> {
-        self.pages.as_ref().map(|pages| pages.session.page_count())
+    pub fn is_thumbnail_grid_visible(&self) -> bool {
+        self.thumbnails_visible
     }
 
+    /// The page whose preview the slider shows, while it is being dragged.
     #[must_use]
-    pub fn settings(&self) -> Option<BookSettings> {
-        self.pages.as_ref().map(|pages| pages.session.settings())
+    pub fn scrub_preview(&self) -> Option<usize> {
+        self.scrub.map(|scrub| scrub.page)
     }
 
-    /// Pixel size of the page on screen, once it is loaded.
+    /// The reading state of a book that is read page by page.
     #[must_use]
-    pub fn displayed_size(&self) -> Option<(i32, i32)> {
-        let texture = self.pages.as_ref()?.displayed.as_ref()?;
+    pub fn session(&self) -> Option<&ReaderSession> {
+        self.pages.as_ref().map(|pages| &pages.session)
+    }
+
+    /// The pages drawn right now: those on screen that have been loaded.
+    #[must_use]
+    pub fn displayed(&self) -> Vec<Placement> {
+        let Some(pages) = &self.pages else {
+            return Vec::new();
+        };
+        let placed = pages.placed_pages();
+        placed.into_iter().map(|page| page.placement).collect()
+    }
+
+    /// Pixel size of a page's image, once it is loaded.
+    #[must_use]
+    pub fn page_size(&self, page: usize) -> Option<(i32, i32)> {
+        let texture = self.pages.as_ref()?.texture(page)?;
         Some((texture.width(), texture.height()))
     }
 
-    /// Why the current page cannot be shown, if loading it failed.
+    /// Pixel size of a page's thumbnail, once it is loaded.
+    #[must_use]
+    pub fn thumbnail_size(&self, page: usize) -> Option<(i32, i32)> {
+        let thumbnails = self.thumbnails.as_ref()?.borrow();
+        let texture = thumbnails.texture(page)?;
+        Some((texture.width(), texture.height()))
+    }
+
+    /// Why a page on screen cannot be shown, if loading one failed.
     #[must_use]
     pub fn page_error(&self) -> Option<&str> {
-        let pages = self.pages.as_ref()?;
-        pages
-            .failed
-            .get(&pages.session.current_page())
-            .map(String::as_str)
+        self.pages.as_ref()?.error()
     }
 }
 
 impl Component for ReaderWindow {
-    type CommandOutput = PageLoaded;
+    type CommandOutput = ReaderCommand;
     type Init = ReaderInit;
     type Input = ReaderInput;
     type Output = ();
@@ -181,19 +242,18 @@ impl Component for ReaderWindow {
         window.set_title(Some(&name));
         let title = adw::WindowTitle::new(&name, "");
         let header = adw::HeaderBar::builder().title_widget(&title).build();
-        let toolbar = adw::ToolbarView::new();
+        // The bars are drawn over the page, so showing them does not resize it.
+        let toolbar = adw::ToolbarView::builder()
+            .extend_content_to_top_edge(true)
+            .extend_content_to_bottom_edge(true)
+            .top_bar_style(adw::ToolbarStyle::Raised)
+            .bottom_bar_style(adw::ToolbarStyle::Raised)
+            .build();
         toolbar.add_top_bar(&header);
         window.set_content(Some(&toolbar));
+        input::install_window_actions(&window, &sender);
 
-        let error = gtk::Label::builder()
-            .visible(false)
-            .wrap(true)
-            .css_classes(["title-3", "osd"])
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .build();
-
-        let (pages, page_view) = match init.book {
+        let (pages, thumbnails, page_widgets) = match init.book {
             LocalBook::Pages { source, start_page } => {
                 let key = BookKey::local(&init.target.path);
                 let saved = init.store.reader_state(&key).unwrap_or_else(|error| {
@@ -215,25 +275,28 @@ impl Component for ReaderWindow {
                         glib::Propagation::Proceed
                     }
                 });
+                input::install_page_actions(&window, &sender);
 
-                let page_view = PageView::default();
-                install_pointer_input(&page_view, &sender);
-                let overlay = gtk::Overlay::builder().child(&page_view).build();
-                overlay.add_overlay(&error);
+                let thumbnails = Thumbnails::shared(source.clone());
+                let widgets = PageWidgets::new(&sender, session.page_count(), &thumbnails);
+                let overlay = gtk::Overlay::builder().child(&widgets.page_view).build();
+                overlay.add_overlay(&widgets.error);
+                overlay.add_overlay(widgets.thumbnails.widget());
                 toolbar.set_content(Some(&overlay));
-                header.pack_end(&settings_menu());
-
-                let pages = Pages {
-                    focus: Arc::new(AtomicUsize::new(session.current_page())),
-                    source,
-                    session,
-                    cache: PageCache::new(PAGE_CACHE_BUDGET),
-                    pending: HashSet::new(),
-                    failed: HashMap::new(),
-                    displayed: None,
-                    saver,
-                };
-                (Some(pages), Some(page_view))
+                toolbar.add_bottom_bar(&widgets.bottom_bar());
+                header.pack_end(widgets.settings.button());
+                let show_settings = gio::SimpleAction::new("show-settings", None);
+                show_settings.connect_activate({
+                    let button = widgets.settings.button().clone();
+                    move |_, _| button.popup()
+                });
+                window.add_action(&show_settings);
+                header.pack_end(&thumbnails_button());
+                (
+                    Some(Pages::new(source, session, saver)),
+                    Some(thumbnails),
+                    Some(widgets),
+                )
             }
             LocalBook::Pdf(_) | LocalBook::Epub(_) => {
                 let placeholder = adw::StatusPage::builder()
@@ -244,11 +307,10 @@ impl Component for ReaderWindow {
                     ))
                     .build();
                 toolbar.set_content(Some(&placeholder));
-                (None, None)
+                (None, None, None)
             }
         };
 
-        install_actions(&window, &sender, pages.as_ref());
         window.connect_fullscreened_notify({
             let sender = sender.clone();
             move |window| sender.input(ReaderInput::FullscreenChanged(window.is_fullscreen()))
@@ -257,7 +319,13 @@ impl Component for ReaderWindow {
         let mut model = Self {
             target: init.target,
             fullscreen: init.fullscreen,
+            menu_visible: !init.fullscreen,
+            thumbnails_visible: false,
+            scrub: None,
+            scrub_serial: 0,
+            input: init.input,
             pages,
+            thumbnails,
         };
         if let Some(pages) = &mut model.pages {
             pages.request_pages(&sender);
@@ -266,8 +334,7 @@ impl Component for ReaderWindow {
             window,
             toolbar,
             title,
-            page_view,
-            error,
+            pages: page_widgets,
         };
         model.update_view(&mut widgets, sender);
         ComponentParts { model, widgets }
@@ -275,38 +342,64 @@ impl Component for ReaderWindow {
 
     fn update(&mut self, input: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
         match input {
-            ReaderInput::ToggleFullscreen => self.fullscreen = !self.fullscreen,
-            ReaderInput::FullscreenChanged(fullscreen) => self.fullscreen = fullscreen,
-            ReaderInput::Navigate(action) => {
-                self.navigate(&sender, |session| session.navigate(action))
+            ReaderInput::ToggleFullscreen => self.set_fullscreen(!self.fullscreen),
+            ReaderInput::FullscreenChanged(fullscreen) => self.set_fullscreen(fullscreen),
+            ReaderInput::ToggleMenu => self.menu_visible = !self.menu_visible,
+            ReaderInput::ToggleThumbnails => self.show_thumbnails(!self.thumbnails_visible),
+            ReaderInput::AssignClickZone(side, action) => {
+                let mut zones = self.input.click_zones();
+                match side {
+                    Side::Left => zones.left = action,
+                    Side::Right => zones.right = action,
+                }
+                self.input.set_click_zones(zones);
             }
-            ReaderInput::Side(side) => self.navigate(&sender, |session| {
-                session.navigate(side.action(session.settings().direction))
-            }),
-            ReaderInput::GoTo(page) => self.navigate(&sender, |session| session.go_to(page)),
-            ReaderInput::SetDirection(direction) => {
-                if let Some(pages) = &mut self.pages {
-                    let mut settings = pages.session.settings();
-                    if settings.direction != direction {
-                        settings.direction = direction;
-                        pages.session.set_settings(settings);
-                        pages.save();
-                    }
+            ReaderInput::Escape => self.escape(),
+            ReaderInput::ScrubRested(serial) => {
+                if self.scrub.is_some_and(|scrub| scrub.serial == serial) {
+                    self.scrub = None;
                 }
             }
+            ReaderInput::RequestThumbnail(page) => self.request_thumbnail(page, &sender),
+            ReaderInput::Scrub(page) => {
+                self.scrub_serial += 1;
+                let serial = self.scrub_serial;
+                self.scrub = Some(Scrub { page, serial });
+                self.request_thumbnail(page, &sender);
+                let rested = sender.clone();
+                glib::timeout_add_local_once(SCRUB_PREVIEW_LINGER, move || {
+                    rested.input(ReaderInput::ScrubRested(serial));
+                });
+                self.update_pages(ReaderInput::GoTo(page), &sender);
+            }
+            ReaderInput::SelectThumbnail(page) => {
+                self.thumbnails_visible = false;
+                self.update_pages(ReaderInput::GoTo(page), &sender);
+            }
+            input => self.update_pages(input, &sender),
         }
     }
 
     fn update_cmd(
         &mut self,
-        loaded: Self::CommandOutput,
+        command: Self::CommandOutput,
         sender: ComponentSender<Self>,
         _root: &Self::Root,
     ) {
-        if let Some(pages) = &mut self.pages {
-            pages.finish_load(loaded);
-            // A page skipped while the reader was elsewhere may be wanted again.
-            pages.request_pages(&sender);
+        match command {
+            ReaderCommand::Page(loaded) => {
+                if let Some(pages) = &mut self.pages {
+                    pages.finish_load(loaded);
+                    // A page skipped while the reader was elsewhere may be wanted
+                    // again, and a page's orientation can change which pages are shown.
+                    pages.request_pages(&sender);
+                }
+            }
+            ReaderCommand::Thumbnail(loaded) => {
+                if let Some(thumbnails) = &self.thumbnails {
+                    thumbnails.borrow_mut().finish(loaded);
+                }
+            }
         }
     }
 
@@ -314,236 +407,314 @@ impl Component for ReaderWindow {
         if widgets.window.is_fullscreen() != self.fullscreen {
             widgets.window.set_fullscreened(self.fullscreen);
         }
-        widgets.toolbar.set_reveal_top_bars(!self.fullscreen);
+        widgets.toolbar.set_reveal_top_bars(self.menu_visible);
+        widgets.toolbar.set_reveal_bottom_bars(self.menu_visible);
 
-        let Some(pages) = &self.pages else {
+        let (Some(pages), Some(page_widgets)) = (&self.pages, &widgets.pages) else {
             return;
         };
         let session = &pages.session;
-        widgets.title.set_subtitle(&format!(
-            "{} / {}",
-            session.current_page() + 1,
-            session.page_count()
-        ));
-        if let Some(page_view) = &widgets.page_view {
-            page_view.set_texture(pages.displayed.as_ref());
-        }
-        let error = self.page_error();
-        widgets.error.set_visible(error.is_some());
-        widgets.error.set_label(error.unwrap_or_default());
-        widgets.window.change_action_state(
-            "direction",
-            &session.settings().direction.as_str().to_variant(),
-        );
+        let position = format!("{} / {}", session.current_page() + 1, session.page_count());
+        widgets.title.set_subtitle(&position);
+        page_widgets.position.set_label(&position);
+        page_widgets.page_view.set_pages(pages.placed_pages());
+
+        let error = pages.error();
+        page_widgets.error.set_visible(error.is_some());
+        page_widgets.error.set_label(error.unwrap_or_default());
+
+        let settings = session.settings();
+        let slider = &page_widgets.slider;
+        slider.set_inverted(settings.direction == ReadingDirection::Rtl);
+        slider.set_value((session.current_page() + 1) as f64);
+        page_widgets
+            .settings
+            .sync(settings, session.spread_enabled(), self.input.click_zones());
+        page_widgets
+            .thumbnails
+            .set_visible(self.thumbnails_visible, session.current_page());
+
+        let preview = self.scrub.map(|scrub| {
+            let thumbnails = self.thumbnails.as_ref().map(|shared| shared.borrow());
+            let texture = thumbnails.and_then(|thumbnails| thumbnails.texture(scrub.page).cloned());
+            (scrub.page, texture)
+        });
+        page_widgets
+            .preview
+            .show(slider, preview, session.page_count());
     }
 }
 
 impl ReaderWindow {
-    fn navigate(
-        &mut self,
-        sender: &ComponentSender<Self>,
-        movement: impl FnOnce(&mut ReaderSession) -> bool,
-    ) {
+    fn set_fullscreen(&mut self, fullscreen: bool) {
+        if self.fullscreen != fullscreen {
+            self.fullscreen = fullscreen;
+            self.menu_visible = !fullscreen;
+        }
+    }
+
+    fn show_thumbnails(&mut self, visible: bool) {
+        self.thumbnails_visible = visible && self.pages.is_some();
+    }
+
+    fn escape(&mut self) {
+        let zoomed = self.session().is_some_and(ReaderSession::is_zoomed);
+        if self.thumbnails_visible {
+            self.thumbnails_visible = false;
+        } else if let (true, Some(pages)) = (zoomed, &mut self.pages) {
+            pages.session.reset_zoom();
+        } else {
+            self.set_fullscreen(false);
+        }
+    }
+
+    fn request_thumbnail(&self, page: usize, sender: &ComponentSender<Self>) {
+        if let Some(thumbnails) = &self.thumbnails {
+            thumbnails.borrow_mut().request(page, sender);
+        }
+    }
+
+    /// Handles the inputs that act on the pages of the book.
+    fn update_pages(&mut self, input: ReaderInput, sender: &ComponentSender<Self>) {
         let Some(pages) = &mut self.pages else {
             return;
         };
-        if movement(&mut pages.session) {
-            pages
-                .focus
-                .store(pages.session.current_page(), Ordering::Relaxed);
-            pages.save();
-            pages.request_pages(sender);
-        }
-    }
-}
-
-impl Pages {
-    /// Starts loading the pages around the current one that are not loaded
-    /// yet, and shows the current one if it is.
-    fn request_pages(&mut self, sender: &ComponentSender<ReaderWindow>) {
-        let current = self.session.current_page();
-        self.displayed = self.cache.get(&current).cloned();
-
-        let wanted = prefetch_order(
-            current,
-            self.session.page_count(),
-            PREFETCH_AHEAD,
-            PREFETCH_BEHIND,
-        );
-        for index in wanted {
-            let known = self.cache.contains(&index)
-                || self.pending.contains(&index)
-                || self.failed.contains_key(&index);
-            if known {
-                continue;
+        let session = &mut pages.session;
+        let (page, settings) = (session.current_page(), session.settings());
+        let outcome = match input {
+            ReaderInput::Perform(action) => session.perform(action),
+            ReaderInput::Side(side, step) => session.perform(side.action(settings.direction, step)),
+            ReaderInput::Click(zone) => {
+                let zones = self.input.click_zones();
+                session.perform(zones.action_for(zone, settings.direction))
             }
-            self.pending.insert(index);
-            let source = Arc::clone(&self.source);
-            let focus = Arc::clone(&self.focus);
-            sender.spawn_oneshot_command(move || {
-                let focus = focus.load(Ordering::Relaxed);
-                let outcome = if index.abs_diff(focus) > PREFETCH_AHEAD {
-                    LoadOutcome::Skipped
-                } else {
-                    match source.load_page(index) {
-                        Ok(image) => LoadOutcome::Loaded(image),
-                        Err(error) => LoadOutcome::Failed(describe(&error)),
+            ReaderInput::GoTo(page) => {
+                session.go_to(page);
+                Outcome::Moved
+            }
+            ReaderInput::ChangeSetting(change) => {
+                let mut changed = settings;
+                match change {
+                    SettingChange::Direction(direction) => changed.direction = direction,
+                    SettingChange::SpreadMode(mode) => changed.spread_mode = mode,
+                    SettingChange::FitMode(mode) => changed.fit_mode = mode,
+                    SettingChange::WideSingle(alone) => changed.wide_single = alone,
+                }
+                if changed != settings {
+                    session.set_settings(changed);
+                }
+                Outcome::Moved
+            }
+            ReaderInput::CycleSetting(kind) => {
+                let mut changed = settings;
+                match kind {
+                    SettingKind::Direction => {
+                        changed.direction = match settings.direction {
+                            ReadingDirection::Rtl => ReadingDirection::Ltr,
+                            ReadingDirection::Ltr => ReadingDirection::Rtl,
+                        };
                     }
-                };
-                PageLoaded { index, outcome }
-            });
-        }
-    }
-
-    fn finish_load(&mut self, loaded: PageLoaded) {
-        let index = loaded.index;
-        self.pending.remove(&index);
-        match loaded.outcome {
-            LoadOutcome::Loaded(image) => match texture_from(image) {
-                Ok((texture, cost)) => self.cache.insert(index, texture, cost),
-                Err(reason) => {
-                    self.failed.insert(index, reason);
+                    SettingKind::SpreadMode => {
+                        changed.spread_mode = match settings.spread_mode {
+                            SpreadMode::Off => SpreadMode::Auto,
+                            SpreadMode::Auto => SpreadMode::On,
+                            SpreadMode::On => SpreadMode::Off,
+                        };
+                    }
+                    SettingKind::FitMode => {
+                        changed.fit_mode = match settings.fit_mode {
+                            FitMode::Width => FitMode::Height,
+                            FitMode::Height => FitMode::Half,
+                            FitMode::Half => FitMode::Width,
+                        };
+                    }
                 }
-            },
-            LoadOutcome::Failed(reason) => {
-                tracing::warn!(page = index, reason, "cannot load a page");
-                self.failed.insert(index, reason);
+                session.set_settings(changed);
+                Outcome::Moved
             }
-            LoadOutcome::Skipped => {}
+            ReaderInput::NudgeOffset => {
+                session.toggle_offset();
+                Outcome::Moved
+            }
+            ReaderInput::ViewportResized(width, height) => {
+                session.set_viewport(Size::new(width as f32, height as f32));
+                Outcome::Moved
+            }
+            ReaderInput::Zoom { factor, anchor } => {
+                let viewport = session.viewport();
+                let center = (viewport.width / 2.0, viewport.height / 2.0);
+                session.zoom_at(factor, anchor.unwrap_or(center));
+                Outcome::Moved
+            }
+            ReaderInput::ZoomReset => {
+                session.reset_zoom();
+                Outcome::Moved
+            }
+            ReaderInput::Drag { dx, dy } => {
+                session.drag(dx, dy);
+                Outcome::Moved
+            }
+            ReaderInput::Scrub(_)
+            | ReaderInput::ScrubRested(_)
+            | ReaderInput::AssignClickZone(..)
+            | ReaderInput::ToggleThumbnails
+            | ReaderInput::SelectThumbnail(_)
+            | ReaderInput::RequestThumbnail(_)
+            | ReaderInput::Escape
+            | ReaderInput::ToggleMenu
+            | ReaderInput::ToggleFullscreen
+            | ReaderInput::FullscreenChanged(_) => Outcome::Unchanged,
+        };
+        if outcome == Outcome::ToggleMenu {
+            self.menu_visible = !self.menu_visible;
         }
-    }
-
-    fn save(&self) {
-        self.saver.schedule(SavedReaderState {
-            current_page: self.session.current_page(),
-            settings: self.session.settings(),
-        });
+        if (session.current_page(), session.settings()) != (page, settings) {
+            pages.save();
+        }
+        pages.request_pages(sender);
     }
 }
 
-/// Wraps decoded pixels in a texture without copying them. Returns the
-/// texture and the bytes it holds.
-fn texture_from(image: PageImage) -> Result<(gdk::Texture, usize), String> {
-    let format = match image.format {
-        PixelFormat::Rgb8 => gdk::MemoryFormat::R8g8b8,
-        PixelFormat::Rgba8 => gdk::MemoryFormat::R8g8b8a8,
-    };
-    let stride = image.stride();
-    let (Ok(width), Ok(height)) = (i32::try_from(image.width), i32::try_from(image.height)) else {
-        return Err(format!(
-            "page is too large: {}x{}",
-            image.width, image.height
-        ));
-    };
-    let cost = image.pixels.len();
-    let bytes = glib::Bytes::from_owned(image.pixels);
-    let texture = gdk::MemoryTexture::new(width, height, format, &bytes, stride);
-    Ok((texture.upcast(), cost))
-}
+impl PageWidgets {
+    fn new(
+        sender: &ComponentSender<ReaderWindow>,
+        page_count: usize,
+        thumbnails: &SharedThumbnails,
+    ) -> Self {
+        let page_view = PageView::default();
+        input::install_pointer_input(&page_view, sender);
 
-/// An error and its causes on one line.
-fn describe(error: &dyn std::error::Error) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    text
-}
+        let error = gtk::Label::builder()
+            .visible(false)
+            .wrap(true)
+            .css_classes(["title-3", "osd"])
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build();
 
-fn install_actions(
-    window: &adw::ApplicationWindow,
-    sender: &ComponentSender<ReaderWindow>,
-    pages: Option<&Pages>,
-) {
-    let input_action = |name: &'static str, input: fn() -> ReaderInput| {
-        let sender = sender.clone();
-        gio::ActionEntry::builder(name)
-            .activate(move |_: &adw::ApplicationWindow, _, _| sender.input(input()))
-            .build()
-    };
-    window.add_action_entries([input_action("toggle-fullscreen", || {
-        ReaderInput::ToggleFullscreen
-    })]);
-    let Some(pages) = pages else {
-        return;
-    };
-    let direction = gio::ActionEntry::builder("direction")
-        .parameter_type(Some(glib::VariantTy::STRING))
-        .state(pages.session.settings().direction.as_str().to_variant())
-        .activate({
+        let slider = gtk::Scale::with_range(
+            gtk::Orientation::Horizontal,
+            1.0,
+            page_count.max(2) as f64,
+            1.0,
+        );
+        slider.set_hexpand(true);
+        slider.set_sensitive(page_count > 1);
+        slider.connect_change_value({
             let sender = sender.clone();
-            move |_: &adw::ApplicationWindow, _, parameter| {
-                let direction = parameter
-                    .and_then(glib::Variant::str)
-                    .and_then(|name| name.parse().ok());
-                if let Some(direction) = direction {
-                    sender.input(ReaderInput::SetDirection(direction));
-                }
+            move |_, _, value| {
+                let page = value.round().max(1.0) as usize - 1;
+                sender.input(ReaderInput::Scrub(page));
+                glib::Propagation::Proceed
             }
-        })
-        .build();
-    window.add_action_entries([
-        input_action("next-page", || ReaderInput::Navigate(NavAction::Next)),
-        input_action("previous-page", || {
-            ReaderInput::Navigate(NavAction::Previous)
-        }),
-        input_action("first-page", || ReaderInput::Navigate(NavAction::First)),
-        input_action("last-page", || ReaderInput::Navigate(NavAction::Last)),
-        input_action("go-left", || ReaderInput::Side(Side::Left)),
-        input_action("go-right", || ReaderInput::Side(Side::Right)),
-        direction,
-    ]);
+        });
+        let position = gtk::Label::builder().css_classes(["numeric"]).build();
+
+        Self {
+            preview: ScrubPreview::new(&slider),
+            thumbnails: ThumbnailGrid::new(page_count, thumbnails, sender),
+            settings: SettingsPanel::new(sender),
+            page_view,
+            error,
+            slider,
+            position,
+        }
+    }
+
+    fn bottom_bar(&self) -> gtk::Box {
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(6)
+            .margin_bottom(6)
+            .build();
+        content.append(&self.slider);
+        content.append(&self.position);
+        // The bar lies over the page, so it needs a background of its own.
+        let bar = gtk::Box::builder().css_classes(["background"]).build();
+        bar.append(&content);
+        bar
+    }
 }
 
-/// Clicks on the outer thirds of the page and the scroll wheel turn pages.
-fn install_pointer_input(page_view: &PageView, sender: &ComponentSender<ReaderWindow>) {
-    let click = gtk::GestureClick::new();
-    click.connect_released({
-        let sender = sender.clone();
-        move |gesture, _, x, _| {
-            let Some(width) = gesture.widget().map(|widget| f64::from(widget.width())) else {
-                return;
-            };
-            if x < width / 3.0 {
-                sender.input(ReaderInput::Side(Side::Left));
-            } else if x > width * 2.0 / 3.0 {
-                sender.input(ReaderInput::Side(Side::Right));
-            }
-        }
-    });
-    page_view.add_controller(click);
-
-    let scroll = gtk::EventControllerScroll::new(
-        gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
-    );
-    scroll.connect_scroll({
-        let sender = sender.clone();
-        move |_, _, dy| {
-            let action = if dy > 0.0 {
-                NavAction::Next
-            } else {
-                NavAction::Previous
-            };
-            sender.input(ReaderInput::Navigate(action));
-            glib::Propagation::Stop
-        }
-    });
-    page_view.add_controller(scroll);
+/// The bubble above the page slider that shows the page being dragged to.
+#[derive(Debug)]
+struct ScrubPreview {
+    popover: gtk::Popover,
+    picture: gtk::Picture,
+    label: gtk::Label,
 }
 
-fn settings_menu() -> gtk::MenuButton {
-    let direction = gio::Menu::new();
-    direction.append(Some("右から左"), Some("win.direction::RTL"));
-    direction.append(Some("左から右"), Some("win.direction::LTR"));
-    let menu = gio::Menu::new();
-    menu.append_section(Some("読む方向"), &direction);
-    gtk::MenuButton::builder()
-        .icon_name("view-more-symbolic")
-        .tooltip_text("リーダー設定")
-        .menu_model(&menu)
+impl ScrubPreview {
+    fn new(slider: &gtk::Scale) -> Self {
+        let picture = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Contain)
+            .width_request(160)
+            .height_request(220)
+            .build();
+        let label = gtk::Label::builder().css_classes(["numeric"]).build();
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .build();
+        content.append(&picture);
+        content.append(&label);
+        let popover = gtk::Popover::builder()
+            .autohide(false)
+            .can_focus(false)
+            .position(gtk::PositionType::Top)
+            .child(&content)
+            .build();
+        popover.set_parent(slider);
+        slider.connect_destroy({
+            let popover = popover.clone();
+            move |_| popover.unparent()
+        });
+        Self {
+            popover,
+            picture,
+            label,
+        }
+    }
+
+    /// Shows the preview of a page above its place on the slider, or hides it.
+    fn show(
+        &self,
+        slider: &gtk::Scale,
+        preview: Option<(usize, Option<gdk::Texture>)>,
+        page_count: usize,
+    ) {
+        let Some((page, texture)) = preview else {
+            self.popover.popdown();
+            return;
+        };
+        self.picture.set_paintable(texture.as_ref());
+        self.label
+            .set_label(&format!("{} / {page_count}", page + 1));
+
+        let fraction = page as f64 / page_count.saturating_sub(1).max(1) as f64;
+        let fraction = if slider.is_inverted() {
+            1.0 - fraction
+        } else {
+            fraction
+        };
+        let x = (fraction * f64::from(slider.width())).round() as i32;
+        self.popover
+            .set_pointing_to(Some(&gdk::Rectangle::new(x, 0, 1, 1)));
+        // A popover can only be shown once its parent is on screen.
+        if slider.is_mapped() {
+            self.popover.popup();
+        }
+    }
+}
+
+fn thumbnails_button() -> gtk::Button {
+    gtk::Button::builder()
+        .icon_name("view-grid-symbolic")
+        .tooltip_text("サムネイル一覧")
+        .action_name("win.show-thumbnails")
         .build()
 }
 

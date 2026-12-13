@@ -12,12 +12,13 @@ directories.workspace = true
 encoding_rs.workspace = true
 image.workspace = true
 rusqlite.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
+toml_edit.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
 image.workspace = true
-tempfile.workspace = true
 zip.workspace = true
 
 [lints]

@@ -72,6 +72,30 @@ impl PageImage {
         })
     }
 
+    /// Scales the image down to fit in a square of `max_side` pixels, keeping
+    /// its proportions. An image that already fits is returned as it is.
+    #[must_use]
+    pub fn into_thumbnail(self, max_side: u32) -> Self {
+        if self.width.max(self.height) <= max_side || self.width == 0 || self.height == 0 {
+            return self;
+        }
+        let scale = f64::from(max_side) / f64::from(self.width.max(self.height));
+        let scaled = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+        let (width, height) = (scaled(self.width), scaled(self.height));
+        let pixels = match self.format {
+            PixelFormat::Rgb8 => image::RgbImage::from_raw(self.width, self.height, self.pixels)
+                .map(|image| image::imageops::thumbnail(&image, width, height).into_raw()),
+            PixelFormat::Rgba8 => image::RgbaImage::from_raw(self.width, self.height, self.pixels)
+                .map(|image| image::imageops::thumbnail(&image, width, height).into_raw()),
+        };
+        Self {
+            width,
+            height,
+            format: self.format,
+            pixels: pixels.expect("a page image holds width x height pixels"),
+        }
+    }
+
     /// Bytes of each row in [`Self::pixels`].
     #[must_use]
     pub fn stride(&self) -> usize {
@@ -122,6 +146,28 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{format:?} should decode: {e}"));
             assert_eq!((page.width, page.height), (8, 4), "format {format:?}");
         }
+    }
+
+    #[test]
+    fn thumbnails_fit_the_square_and_keep_proportions() {
+        let page = PageImage {
+            width: 400,
+            height: 200,
+            format: PixelFormat::Rgb8,
+            pixels: vec![90; 400 * 200 * 3],
+        };
+        let thumbnail = page.into_thumbnail(100);
+        assert_eq!((thumbnail.width, thumbnail.height), (100, 50));
+        assert_eq!(thumbnail.pixels.len(), 100 * 50 * 3);
+        assert!(thumbnail.pixels.iter().all(|&value| value == 90));
+
+        let small = PageImage {
+            width: 10,
+            height: 20,
+            format: PixelFormat::Rgba8,
+            pixels: vec![7; 10 * 20 * 4],
+        };
+        assert_eq!(small.clone().into_thumbnail(100), small);
     }
 
     #[test]

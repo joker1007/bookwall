@@ -1,16 +1,37 @@
-//! The widget that paints the current page.
+//! The widget that paints the pages on screen.
 
+use bookwall_core::reader::Placement;
 use relm4::gtk::subclass::prelude::*;
 use relm4::gtk::{self, gdk, glib, graphene, gsk, prelude::*};
 
+/// A page texture and where to draw it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedPage {
+    pub texture: gdk::Texture,
+    pub placement: Placement,
+}
+
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     use super::*;
 
-    #[derive(Debug, Default)]
+    type ResizeHandler = Box<dyn Fn(i32, i32)>;
+
+    #[derive(Default)]
     pub struct PageView {
-        pub(super) texture: RefCell<Option<gdk::Texture>>,
+        pub(super) pages: RefCell<Vec<PlacedPage>>,
+        pub(super) resized: RefCell<Option<ResizeHandler>>,
+        size: Cell<(i32, i32)>,
+    }
+
+    impl std::fmt::Debug for PageView {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("PageView")
+                .field("pages", &self.pages)
+                .field("size", &self.size)
+                .finish_non_exhaustive()
+        }
     }
 
     #[glib::object_subclass]
@@ -23,37 +44,61 @@ mod imp {
     impl ObjectImpl for PageView {}
 
     impl WidgetImpl for PageView {
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            self.parent_size_allocate(width, height, baseline);
+            if self.size.replace((width, height)) != (width, height)
+                && let Some(resized) = self.resized.borrow().as_ref()
+            {
+                resized(width, height);
+            }
+        }
+
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let widget = self.obj();
-            let (width, height) = (widget.width() as f32, widget.height() as f32);
-            snapshot.append_color(
-                &gdk::RGBA::BLACK,
-                &graphene::Rect::new(0.0, 0.0, width, height),
-            );
-
-            let texture = self.texture.borrow();
-            let Some(texture) = texture.as_ref() else {
-                return;
-            };
-            let (page_width, page_height) = (texture.width() as f32, texture.height() as f32);
-            if page_width <= 0.0 || page_height <= 0.0 {
-                return;
+            let viewport =
+                graphene::Rect::new(0.0, 0.0, widget.width() as f32, widget.height() as f32);
+            snapshot.append_color(&gdk::RGBA::BLACK, &viewport);
+            snapshot.push_clip(&viewport);
+            for page in self.pages.borrow().iter() {
+                let Placement {
+                    source_left,
+                    source_right,
+                    bounds,
+                    ..
+                } = page.placement;
+                let shown = source_right - source_left;
+                if shown <= 0.0 {
+                    continue;
+                }
+                // Draw the whole texture so that its visible strip lands on
+                // the bounds, and clip the rest away.
+                let full_width = bounds.width / shown;
+                let texture_bounds = graphene::Rect::new(
+                    bounds.x - source_left * full_width,
+                    bounds.y,
+                    full_width,
+                    bounds.height,
+                );
+                snapshot.push_clip(&graphene::Rect::new(
+                    bounds.x,
+                    bounds.y,
+                    bounds.width,
+                    bounds.height,
+                ));
+                snapshot.append_scaled_texture(
+                    &page.texture,
+                    gsk::ScalingFilter::Trilinear,
+                    &texture_bounds,
+                );
+                snapshot.pop();
             }
-            let scale = (width / page_width).min(height / page_height);
-            let (shown_width, shown_height) = (page_width * scale, page_height * scale);
-            let bounds = graphene::Rect::new(
-                (width - shown_width) / 2.0,
-                (height - shown_height) / 2.0,
-                shown_width,
-                shown_height,
-            );
-            snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Trilinear, &bounds);
+            snapshot.pop();
         }
     }
 }
 
 glib::wrapper! {
-    /// Paints one page scaled to fit, centered on black.
+    /// Paints page textures where the reader's layout puts them, on black.
     pub struct PageView(ObjectSubclass<imp::PageView>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
@@ -70,12 +115,17 @@ impl Default for PageView {
 }
 
 impl PageView {
-    pub fn set_texture(&self, texture: Option<&gdk::Texture>) {
+    pub fn set_pages(&self, pages: Vec<PlacedPage>) {
         let imp = self.imp();
-        if imp.texture.borrow().as_ref() == texture {
+        if *imp.pages.borrow() == pages {
             return;
         }
-        imp.texture.replace(texture.cloned());
+        imp.pages.replace(pages);
         self.queue_draw();
+    }
+
+    /// Calls `handler` with the new size whenever the widget is resized.
+    pub fn connect_resized(&self, handler: impl Fn(i32, i32) + 'static) {
+        self.imp().resized.replace(Some(Box::new(handler)));
     }
 }

@@ -25,6 +25,18 @@ fn page_png(index: usize) -> Vec<u8> {
     bytes.into_inner()
 }
 
+/// Overwrites a page with a landscape image.
+pub fn write_wide_page(path: &Path) {
+    let image = RgbImage::from_pixel(64, 16, Rgb([120, 120, 120]));
+    image.save(path).expect("fixture is writable");
+}
+
+/// Overwrites a page with a plain image of the given size.
+pub fn write_large_page(path: &Path, width: u32, height: u32) {
+    let image = RgbImage::from_pixel(width, height, Rgb([60, 60, 60]));
+    image.save(path).expect("fixture is writable");
+}
+
 /// Writes an archive of `pages` images named `001.png`, `002.png`, ...
 pub fn write_cbz(path: &Path, pages: usize) {
     let mut zip = ZipWriter::new(File::create(path).expect("fixture is writable"));
