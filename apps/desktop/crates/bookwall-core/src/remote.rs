@@ -16,6 +16,8 @@ const USER_AGENT: &str = concat!("bookwall-viewer/", env!("CARGO_PKG_VERSION"));
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// For a whole response; books of a few hundred megabytes arrive within it on a home network.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
+/// For a whole book file, which may be gigabytes on a slow link.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const MAX_REDIRECTS: usize = 10;
 
 #[derive(Debug, thiserror::Error)]
@@ -152,7 +154,7 @@ impl Remote {
     ///
     /// Fails when the request fails or `into` cannot be written.
     pub fn download(&self, url: &Url, into: &mut dyn Write) -> Result<(), RemoteError> {
-        let mut response = self.send(self.get(url))?;
+        let mut response = self.send(self.get(url).timeout(DOWNLOAD_TIMEOUT))?;
         // The transfer fails as a whole when the writer does.
         let mut writer = Tracked {
             inner: into,

@@ -59,7 +59,7 @@ When an instance is already running, new windows open in that process.
 
 OPDS servers are registered from the library window. Basic authentication and API tokens (Bearer) are supported, and self-signed certificates can be allowed per server. The allowance and the credentials apply only to that server's host and port, never to other hosts a feed links to. A server can be set to connect automatically, which opens its catalog when the library starts.
 
-Opening a registered server browses its catalog, in a grid or a list, with sorting and the filters the feed offers. Books streamed page by page (OPDS-PSE) are read as their pages are fetched; EPUBs are downloaded first. Fetched pages, covers and EPUBs are cached on disk, and the oldest are removed once the cache exceeds its limit (2 GiB).
+Opening a registered server browses its catalog, in a grid or a list, with sorting and the filters the feed offers. Books streamed page by page (OPDS-PSE) are read as their pages are fetched; EPUBs are downloaded first. A streamed CBZ is downloaded whole in the background, and its pages are read from the file once it arrives. Fetched pages, covers and book files are cached on disk, and the oldest are removed once the cache exceeds its limit (2 GiB).
 
 Reading positions (the page, or the CFI of an EPUB) sync with a Bookwall server. A book resumes from wherever it was read furthest, on this machine or on the server, and the position is sent to the server as you read. Right-clicking a book adds it to the favorites or to a collection.
 

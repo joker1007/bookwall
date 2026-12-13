@@ -282,6 +282,12 @@ impl DiskCache {
         let _ = fs::remove_dir_all(self.root.join(prefix));
     }
 
+    /// How many bytes the cache holds before it deletes files.
+    #[must_use]
+    pub fn capacity(&self) -> u64 {
+        self.capacity
+    }
+
     /// The size of everything kept, in bytes.
     #[must_use]
     pub fn size(&self) -> u64 {

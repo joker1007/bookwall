@@ -8,10 +8,13 @@ use url::Url;
 
 use crate::disk_cache::{CacheKey, DiskCache};
 use crate::natural_order;
-use crate::opds::{Book, Entry, Feed};
+use crate::opds::{Acquisition, Book, Entry, Feed};
 use crate::remote::{Remote, RemoteError, Verb};
 use crate::server::ServerId;
 use crate::source::RemotePageSource;
+
+/// What a book file other than an EPUB is kept as; its content tells its kind.
+pub(crate) const BOOK_FILE_EXTENSION: &str = "bin";
 
 /// How many feeds a split feed is followed through.
 const MAX_FEED_PARTS: usize = 50;
@@ -124,16 +127,24 @@ impl Catalog {
         Ok(bytes)
     }
 
-    /// The pages of `book`, which the feed at `feed` listed, when the server streams them.
+    /// The pages of `book`, which the feed at `feed` listed, when the server
+    /// streams them. The file of a CBZ book that fits the cache well is
+    /// downloaded meanwhile, and the pages are read from it once it is on disk.
     #[must_use]
     pub fn page_source(self: &Arc<Self>, feed: &Url, book: &Book) -> Option<RemotePageSource> {
         let pages = book.pages.clone()?;
-        Some(RemotePageSource::new(
-            Arc::clone(self),
-            feed.clone(),
-            book.id.clone(),
-            pages,
-        ))
+        let source = RemotePageSource::new(Arc::clone(self), feed.clone(), book.id.clone(), pages);
+        let file = book.acquisition.as_ref().filter(|acquisition| {
+            // A file that would push most else out of the cache is streamed only.
+            is_cbz(acquisition)
+                && acquisition
+                    .size
+                    .is_none_or(|size| size <= self.cache.capacity() / 2)
+        });
+        if let Some(url) = file.and_then(|acquisition| feed.join(&acquisition.href).ok()) {
+            source.fetch_file(url);
+        }
+        Some(source)
     }
 
     /// Downloads the file of `book`, which the feed at `feed` listed, into the
@@ -144,7 +155,11 @@ impl Catalog {
     /// Fails when the book has no file to download or the download fails.
     pub fn book_file(&self, feed: &Url, book: &Book) -> Result<PathBuf, BookFileError> {
         let acquisition = book.acquisition.as_ref().ok_or(BookFileError::NoFile)?;
-        let extension = if book.is_epub() { "epub" } else { "bin" };
+        let extension = if book.is_epub() {
+            "epub"
+        } else {
+            BOOK_FILE_EXTENSION
+        };
         let key = CacheKey::file(self.server, &book.id, extension);
         if let Some(path) = self.cache.path(&key) {
             return Ok(path);
@@ -157,6 +172,25 @@ impl Catalog {
             .put_with(&key, |file| self.remote.download(&url, file))?;
         Ok(path)
     }
+}
+
+fn is_cbz(acquisition: &Acquisition) -> bool {
+    const MIMES: [&str; 3] = [
+        "application/x-cbz",
+        "application/vnd.comicbook+zip",
+        "application/zip",
+    ];
+    let mime = acquisition.mime.as_deref();
+    let path = acquisition
+        .href
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    let extension = path.rsplit_once('.').map(|(_, extension)| extension);
+    mime.is_some_and(|mime| MIMES.contains(&mime))
+        || extension.is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("cbz") || extension.eq_ignore_ascii_case("zip")
+        })
 }
 
 #[derive(Debug, thiserror::Error)]

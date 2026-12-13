@@ -398,3 +398,124 @@ fn books_are_added_to_favorites_and_collections() {
     let members = sent(&server, "POST", "/opds/collections/3/books");
     assert_eq!(json(&members[0]), serde_json::json!({"book_ids": [5]}));
 }
+
+const STREAMED_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:pse="http://vaemendis.net/opds-pse/ns">
+  <title>Recent</title><id>urn:bookwall:recent</id>
+  <entry><title>Comic</title><id>urn:bookwall:book:9</id>
+    <link rel="http://opds-spec.org/acquisition" href="/opds/books/9/file.cbz" type="application/vnd.comicbook+zip"/>
+    <pse:link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/9/pages/{pageNumber}" pse:count="2"/>
+  </entry>
+</feed>"#;
+
+/// A CBZ of `pages` PNG pages.
+fn cbz(pages: usize) -> Vec<u8> {
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for page in 0..pages {
+        archive
+            .start_file(
+                format!("{page:03}.png"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .expect("an entry starts");
+        std::io::Write::write_all(&mut archive, &png()).expect("an entry is written");
+    }
+    archive
+        .finish()
+        .expect("the archive is written")
+        .into_inner()
+}
+
+/// Streams a book of two pages, whose file holds `file_pages` pages.
+fn streamed_server(file_pages: usize) -> TestServer {
+    let (page, file) = (png(), cbz(file_pages));
+    TestServer::http(move |request| match request.target.as_str() {
+        "/opds/recent" => Response::feed(STREAMED_FEED),
+        "/opds/books/9/file.cbz" => Response::new("application/vnd.comicbook+zip", file.clone()),
+        target if target.starts_with("/opds/books/9/pages/") => {
+            Response::new("image/png", page.clone())
+        }
+        _ => Response::status(404),
+    })
+}
+
+fn wait_until(what: &str, condition: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !condition() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting until {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn streamed_book(
+    catalog: &Arc<Catalog>,
+    server: &TestServer,
+) -> bookwall_core::source::RemotePageSource {
+    let feed_url = url(server, "/opds/recent");
+    let feed = catalog.feed(&feed_url).expect("served");
+    let comic = feed.books().next().expect("a comic");
+    catalog
+        .page_source(&feed_url, comic)
+        .expect("the comic streams")
+}
+
+#[test]
+fn a_streamed_book_is_read_from_its_file_once_downloaded() {
+    let (server, cache) = (streamed_server(2), TempDir::new().expect("tempdir"));
+    let catalog = catalog(&server, &cache);
+    let source = streamed_book(&catalog, &server);
+    wait_until("the file is read", || source.reads_file());
+    for page in 0..2 {
+        let image = source.load_page(page).expect("the page loads");
+        assert_eq!((image.width, image.height), (2, 1));
+    }
+    assert!(source.load_page(2).is_err(), "page 2 is out of range");
+    let page_requests = server
+        .requests()
+        .iter()
+        .filter(|request| request.target.contains("/pages/"))
+        .count();
+    assert_eq!(page_requests, 0, "no page is fetched from the server");
+
+    let again = streamed_book(&catalog, &server);
+    wait_until("the kept file is read", || again.reads_file());
+    assert_eq!(requests_for(&server, "/opds/books/9/file.cbz"), 1);
+}
+
+#[test]
+fn a_file_whose_pages_differ_from_the_stream_is_not_read() {
+    let (server, cache) = (streamed_server(3), TempDir::new().expect("tempdir"));
+    let catalog = catalog(&server, &cache);
+    let source = streamed_book(&catalog, &server);
+    let key =
+        bookwall_core::disk_cache::CacheKey::file(ServerId::new(7), "urn:bookwall:book:9", "bin");
+    wait_until("the file is downloaded", || {
+        catalog.cache().path(&key).is_some()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!source.reads_file());
+    assert!(source.load_page(1).is_ok());
+    assert_eq!(requests_for(&server, "/opds/books/9/pages/1"), 1);
+}
+
+#[test]
+fn only_a_cbz_file_is_downloaded_while_it_streams() {
+    let page = png();
+    let server = TestServer::http(move |request| match request.target.as_str() {
+        "/opds/recent" => Response::feed(&STREAMED_FEED.replace(
+            r#"href="/opds/books/9/file.cbz" type="application/vnd.comicbook+zip""#,
+            r#"href="/opds/books/9/file.pdf" type="application/pdf""#,
+        )),
+        _ => Response::new("image/png", page.clone()),
+    });
+    let cache = TempDir::new().expect("tempdir");
+    let catalog = catalog(&server, &cache);
+    let source = streamed_book(&catalog, &server);
+    assert!(source.load_page(0).is_ok());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(requests_for(&server, "/opds/books/9/file.pdf"), 0);
+    assert!(!source.reads_file());
+}
