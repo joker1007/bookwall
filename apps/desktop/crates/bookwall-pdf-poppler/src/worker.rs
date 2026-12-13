@@ -4,7 +4,7 @@
 //! one lives on a dedicated thread that renders one page at a time.
 
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Once, RwLock, mpsc};
 use std::thread;
 
 use bookwall_core::page::{PageArea, PageImage, PagePoint, PixelFormat, TextSelection};
@@ -14,6 +14,27 @@ use crate::outline;
 
 /// Units per point at which the areas of a selection are measured.
 const AREA_SCALE: f64 = 8.0;
+
+/// Held for reading while Poppler works, and taken for good on exit: Poppler's
+/// static data is torn down by `exit`, under any render thread still running.
+static POPPLER_IN_USE: RwLock<()> = RwLock::new(());
+
+unsafe extern "C" {
+    fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
+}
+
+extern "C" fn stop_poppler() {
+    std::mem::forget(POPPLER_IN_USE.write());
+}
+
+/// Registered after Poppler has set up its static data, so it runs before that is torn down.
+fn stop_poppler_on_exit() {
+    static REGISTER: Once = Once::new();
+    // SAFETY: `stop_poppler` is a plain function that never unwinds.
+    REGISTER.call_once(|| unsafe {
+        atexit(stop_poppler);
+    });
+}
 
 enum Request {
     Render {
@@ -46,9 +67,11 @@ impl Document {
         let (requests, inbox) = mpsc::channel::<Request>();
         let (opened, on_opened) = mpsc::channel();
         let path = path.to_owned();
+        stop_poppler_on_exit();
         thread::Builder::new()
             .name("pdf-render".to_owned())
             .spawn(move || {
+                let in_use = POPPLER_IN_USE.read();
                 let document = match open_document(&path) {
                     Ok(document) => document,
                     Err(error) => {
@@ -60,11 +83,13 @@ impl Document {
                     page_count: usize::try_from(document.n_pages()).unwrap_or(0),
                     toc: outline::read(&document),
                 };
+                drop(in_use);
                 if opened.send(Ok(info)).is_err() {
                     return;
                 }
                 // Ends when the last handle to the document is dropped.
                 for request in inbox {
+                    let _in_use = POPPLER_IN_USE.read();
                     match request {
                         Request::Render {
                             index,
@@ -83,6 +108,8 @@ impl Document {
                         }
                     }
                 }
+                let _in_use = POPPLER_IN_USE.read();
+                drop(document);
             })
             .map_err(|error| PdfError::Open(format!("cannot start a render thread: {error}")))?;
 

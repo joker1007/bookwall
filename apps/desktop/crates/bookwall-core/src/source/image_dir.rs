@@ -57,11 +57,20 @@ impl PageSource for ImageDirSource {
     }
 
     fn load_page(&self, index: usize) -> Result<PageImage, PageError> {
+        PageImage::decode(&self.read(index)?)
+    }
+
+    fn load_thumbnail(&self, index: usize, max_side: u32) -> Result<PageImage, PageError> {
+        PageImage::decode_thumbnail(&self.read(index)?, max_side)
+    }
+}
+
+impl ImageDirSource {
+    fn read(&self, index: usize) -> Result<Vec<u8>, PageError> {
         let name = self.names.get(index).ok_or(PageError::OutOfRange {
             index,
             count: self.names.len(),
         })?;
-        let encoded = fs::read(self.dir.join(name)).map_err(PageError::read)?;
-        PageImage::decode(&encoded)
+        fs::read(self.dir.join(name)).map_err(PageError::read)
     }
 }

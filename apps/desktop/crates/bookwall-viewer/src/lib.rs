@@ -1,5 +1,6 @@
 //! Bookwall desktop viewer: the GTK application around `bookwall-core`.
 
+pub mod allocator;
 pub mod app;
 pub mod cli;
 pub mod input_settings;

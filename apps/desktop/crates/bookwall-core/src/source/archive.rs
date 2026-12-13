@@ -68,6 +68,14 @@ impl ArchiveSource {
         })
     }
 
+    fn read_page(&self, index: usize) -> Result<Vec<u8>, PageError> {
+        let page = self.pages.get(index).ok_or(PageError::OutOfRange {
+            index,
+            count: self.pages.len(),
+        })?;
+        self.read_entry(page.entry)
+    }
+
     fn read_entry(&self, entry: usize) -> Result<Vec<u8>, PageError> {
         let mut archive = self.archive.lock().expect("archive lock poisoned");
         let mut file = archive.by_index(entry).map_err(PageError::read)?;
@@ -86,14 +94,13 @@ impl PageSource for ArchiveSource {
         self.pages.get(index).map(|page| page.name.as_str())
     }
 
+    // Decoded outside the archive's lock so other pages can be read meanwhile.
     fn load_page(&self, index: usize) -> Result<PageImage, PageError> {
-        let page = self.pages.get(index).ok_or(PageError::OutOfRange {
-            index,
-            count: self.pages.len(),
-        })?;
-        // Decode outside the lock so other pages can be read meanwhile.
-        let encoded = self.read_entry(page.entry)?;
-        PageImage::decode(&encoded)
+        PageImage::decode(&self.read_page(index)?)
+    }
+
+    fn load_thumbnail(&self, index: usize, max_side: u32) -> Result<PageImage, PageError> {
+        PageImage::decode_thumbnail(&self.read_page(index)?, max_side)
     }
 }
 

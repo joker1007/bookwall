@@ -30,6 +30,9 @@ poppler = ["dep:bookwall-pdf-poppler"]
 # EPUB support through WebKitGTK.
 webkit = ["dep:include_dir", "dep:webkit6"]
 
+[build-dependencies]
+pkg-config = "0.3"
+
 [dev-dependencies]
 serde_json.workspace = true
 bookwall-test-support.workspace = true
