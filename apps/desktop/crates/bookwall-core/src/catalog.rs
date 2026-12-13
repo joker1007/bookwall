@@ -34,12 +34,11 @@ impl KeptResponse {
     }
 
     fn decode(bytes: Vec<u8>) -> Option<Self> {
-        let text = String::from_utf8(bytes).ok()?;
-        let (etag, body) = text.split_once('\n')?;
-        Some(Self {
-            etag: etag.to_owned(),
-            body: body.to_owned(),
-        })
+        let mut body = String::from_utf8(bytes).ok()?;
+        let end = body.find('\n')?;
+        let etag = body[..end].to_owned();
+        body.drain(..=end);
+        Some(Self { etag, body })
     }
 }
 
