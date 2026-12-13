@@ -1,0 +1,21 @@
+[package]
+name = "bookwall-viewer"
+description = "Bookwall desktop viewer for Wayland"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bookwall-core.workspace = true
+clap.workspace = true
+relm4.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
