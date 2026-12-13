@@ -773,6 +773,8 @@ impl Component for LibraryWindow {
         sender: ComponentSender<Self>,
         _root: &Self::Root,
     ) {
+        // Measuring goes over every book browsed, too much for each cell scrolled into view.
+        let measure = matches!(input, LibraryInput::MeasureCache);
         match input {
             LibraryInput::AddServer => self.open_editor(None),
             LibraryInput::EditServer(server) => {
@@ -817,7 +819,9 @@ impl Component for LibraryWindow {
             LibraryInput::ToggleSidebar => self.set_sidebar(!self.sidebar),
             LibraryInput::OpenSection(section) => self.open_section(section, &sender),
         }
-        self.measure_cache(widgets);
+        if measure {
+            self.measure_cache(widgets);
+        }
         self.fetch_covers(widgets, &sender);
         self.sync(widgets, &sender);
     }
@@ -829,6 +833,10 @@ impl Component for LibraryWindow {
         sender: ComponentSender<Self>,
         _root: &Self::Root,
     ) {
+        let measure = matches!(
+            command,
+            LibraryCommand::FeedLoaded { .. } | LibraryCommand::BookFile { .. }
+        );
         match command {
             LibraryCommand::Probed { probe, outcome } => {
                 if let Some(editor) = &mut self.editor
@@ -911,7 +919,9 @@ impl Component for LibraryWindow {
                 }
             }
         }
-        self.measure_cache(widgets);
+        if measure {
+            self.measure_cache(widgets);
+        }
         self.fetch_covers(widgets, &sender);
         self.sync(widgets, &sender);
     }
