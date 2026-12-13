@@ -157,3 +157,17 @@ OPDSを前提にした電子書籍リーダーアプリ。
   - EPUB, PDFの目次表示とページジャンプをサポートする
   - スマートフォン、タブレットなどの画面サイズに応じたレイアウトの最適化
   - ノッチや画面の切り欠きに対応するレイアウトの最適化
+
+## Desktop Application
+
+### コード調査 (rust-analyzer MCP)
+
+- apps/desktop の Rust コードで定義・参照・型を調べる時は、rg より rust-analyzer MCP (`mcp__rust-analyzer__rust_analyzer_*`) を優先する。rg は文字列やコメントの検索に限る
+  - `references`: 関数・型の使用箇所、シグネチャ変更の影響範囲
+  - `definition` / `hover`: 定義元とフィールド・型の確認 (hover は enum の変種の中身を省略する)
+  - `diagnostics`: 編集直後のエラー確認
+  - `symbols` / `rename` なども利用できる
+- 最初に `set_workspace` で apps/desktop を指定する
+- 位置指定の line / character は 0 始まりで、シンボル名の先頭位置を指定する
+- clippy / test は従来どおり cargo で実行する
+- MCP の設定 (`.mcp.json`) は `rust-analyzer-mcp` コマンドを起動する
