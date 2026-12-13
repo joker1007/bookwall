@@ -135,6 +135,32 @@ fn feeds_are_browsed_down_and_back() {
 }
 
 #[test]
+fn a_feed_is_narrowed_down_to_the_entries_holding_every_word_typed() {
+    AppRobot::run(|app| {
+        let (cwd, server) = (TempDir::new().expect("tempdir"), library_server());
+        app.launch(cwd.path(), &[]);
+        let library = browse(app, &server);
+        library.open("Recent").await_feed();
+        library.send(LibraryInput::SetSort(SortOrder::Title));
+
+        library
+            .filter("comic")
+            .assert_shown(&["Comic 2", "Comic 10"]);
+        library.filter("BAKER").assert_shown(&["Comic 10"]);
+        library.filter("comic adams").assert_shown(&[]);
+        library
+            .filter("")
+            .assert_shown(&["A Novel", "Comic 2", "Comic 10"]);
+
+        library.filter("comic");
+        library.send(LibraryInput::SetSort(SortOrder::Newest));
+        library.assert_shown(&["Comic 2", "Comic 10"]);
+        library.send(LibraryInput::ReloadFeed).await_feed();
+        library.assert_shown(&["Comic 2", "Comic 10"]);
+    });
+}
+
+#[test]
 fn a_streamed_book_opens_where_the_server_says_it_was_left() {
     AppRobot::run(|app| {
         let (cwd, server) = (TempDir::new().expect("tempdir"), library_server());

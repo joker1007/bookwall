@@ -523,6 +523,21 @@ pub struct LibraryRobot<'a> {
     app: &'a AppRobot,
 }
 
+/// The first widget of type `W` in the tree under `widget`, `widget` included.
+fn find_widget<W: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<W> {
+    if let Some(found) = widget.downcast_ref::<W>() {
+        return Some(found.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        if let Some(found) = find_widget(&current) {
+            return Some(found);
+        }
+        child = current.next_sibling();
+    }
+    None
+}
+
 impl LibraryRobot<'_> {
     pub fn send(&self, input: LibraryInput) -> &Self {
         self.app
@@ -706,6 +721,59 @@ impl LibraryRobot<'_> {
                 .browsing()
                 .map_or(&[][..], |browsing| browsing.pages());
             pages.iter().map(|page| page.title().to_owned()).collect()
+        })
+    }
+
+    /// Narrows the feed on top down to the entries holding every word of `query`.
+    pub fn filter(&self, query: &str) -> &Self {
+        let page = self.inspect(|library| {
+            let browsing = library.browsing().expect("a catalog is open");
+            browsing.pages().last().expect("a feed is open").id()
+        });
+        self.send(LibraryInput::SetFilter {
+            page,
+            query: query.to_owned(),
+        })
+    }
+
+    /// Asserts the feed on top lets through the entries called `titles`, in
+    /// this order, and that its grid shows as many.
+    pub fn assert_shown(&self, titles: &[&str]) -> &Self {
+        assert_eq!(self.matching_titles(), titles);
+        assert_eq!(
+            self.shown_entry_count(),
+            titles.len(),
+            "the cells the grid shows"
+        );
+        self
+    }
+
+    /// How many cells the grid of the feed on screen shows.
+    pub fn shown_entry_count(&self) -> usize {
+        self.app
+            .app
+            .with_library(|library| {
+                let root = library.widget().clone().upcast::<gtk::Widget>();
+                let navigation = find_widget::<adw::NavigationView>(&root)
+                    .expect("the library has a navigation view");
+                let page = navigation.visible_page().expect("a feed is shown");
+                let grid =
+                    find_widget::<gtk::GridView>(page.upcast_ref()).expect("the feed has a grid");
+                grid.model().map_or(0, |model| model.n_items() as usize)
+            })
+            .expect("the library window is still open")
+    }
+
+    /// The titles of the entries of the feed on top the filter lets through.
+    pub fn matching_titles(&self) -> Vec<String> {
+        self.inspect(|library| {
+            let browsing = library.browsing().expect("a catalog is open");
+            let page = browsing.pages().last().expect("a feed is open");
+            let entries = page.matching_entries();
+            entries
+                .iter()
+                .map(|(_, entry)| entry.title().to_owned())
+                .collect()
         })
     }
 

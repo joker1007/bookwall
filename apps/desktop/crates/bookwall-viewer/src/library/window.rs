@@ -76,6 +76,14 @@ pub enum LibraryInput {
     /// The view went back from the feed with this id.
     FeedClosed(u64),
     SetSort(SortOrder),
+    /// Narrow the entries the feed with this id shows down to those holding
+    /// every word of a query.
+    SetFilter {
+        page: u64,
+        query: String,
+    },
+    /// Show the field to narrow the feed on top down with.
+    Search,
     SetLayout(Layout),
     ToggleLayout,
     /// A cell that shows the cover at this URL came into view.
@@ -649,6 +657,12 @@ impl Component for LibraryWindow {
                 move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::ToggleLayout)
             })
             .build();
+        let search = gio::ActionEntry::builder("search")
+            .activate({
+                let sender = sender.clone();
+                move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::Search)
+            })
+            .build();
         let show_sidebar = gio::ActionEntry::builder("show-sidebar")
             .state(sidebar.to_variant())
             .activate({
@@ -656,7 +670,7 @@ impl Component for LibraryWindow {
                 move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::ToggleSidebar)
             })
             .build();
-        window.add_action_entries([add_action, toggle_layout, show_sidebar]);
+        window.add_action_entries([add_action, toggle_layout, search, show_sidebar]);
 
         let cache_usage = cache_usage_label();
         let header = adw::HeaderBar::new();
@@ -799,6 +813,17 @@ impl Component for LibraryWindow {
                 {
                     page.sort = order;
                     page.revision += 1;
+                }
+            }
+            LibraryInput::SetFilter { page, query } => {
+                let pages = self.browsing.as_mut().map(|b| b.pages.iter_mut());
+                if let Some(page) = pages.into_iter().flatten().find(|known| known.id == page) {
+                    page.filter = query;
+                }
+            }
+            LibraryInput::Search => {
+                if let Some(view) = widgets.feed_views.last() {
+                    view.start_search();
                 }
             }
             LibraryInput::SetLayout(layout) => self.set_layout(layout),
@@ -1155,6 +1180,7 @@ impl LibraryWindow {
             title,
             state: FeedState::Loading,
             sort: SortOrder::default(),
+            filter: String::new(),
             revision: 0,
         });
         self.load_top_feed(sender);
