@@ -69,14 +69,15 @@ impl std::fmt::Debug for EpubReader {
 }
 
 impl EpubReader {
-    /// Opens the EPUB at `path`. Returns the reader and the widget that shows the book.
+    /// Opens the EPUB at `path`, whose position is saved under `key`. Returns
+    /// the reader and the widget that shows the book.
     pub(super) fn open(
         path: &Path,
+        key: BookKey,
         store: Rc<Store>,
         presentation: Presentation,
         sender: &ComponentSender<ReaderWindow>,
     ) -> (Self, gtk::Widget) {
-        let key = BookKey::local(path);
         let settings = store.epub_settings().unwrap_or_else(|error| {
             tracing::warn!(%error, "cannot read the EPUB settings");
             EpubSettings::default()

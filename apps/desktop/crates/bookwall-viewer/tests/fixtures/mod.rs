@@ -15,7 +15,8 @@ pub fn page_width(index: usize) -> i32 {
     10 + i32::try_from(index).expect("fixture books are small")
 }
 
-fn page_png(index: usize) -> Vec<u8> {
+/// The PNG of page `index`.
+pub fn page_png(index: usize) -> Vec<u8> {
     let width = u32::try_from(page_width(index)).expect("positive width");
     let image = RgbImage::from_pixel(width, 16, Rgb([200, 200, 200]));
     let mut bytes = Cursor::new(Vec::new());

@@ -12,7 +12,7 @@ pub struct ServerId(i64);
 
 impl ServerId {
     #[must_use]
-    pub fn new(value: i64) -> Self {
+    pub const fn new(value: i64) -> Self {
         Self(value)
     }
 

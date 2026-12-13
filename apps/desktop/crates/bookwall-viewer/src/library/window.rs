@@ -1,7 +1,14 @@
+use std::cell::RefCell;
 use std::fmt;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use bookwall_core::book::OpenBook;
+use bookwall_core::catalog::{Catalog, SortOrder};
+use bookwall_core::disk_cache::DiskCache;
+use bookwall_core::opds::{Book, Entry, Feed};
+use bookwall_core::page::PageImage;
 use bookwall_core::server::{SecretStore, Server, ServerId};
 use bookwall_core::store::Store;
 use relm4::adw::prelude::*;
@@ -9,13 +16,19 @@ use relm4::gtk::gio;
 use relm4::{Component, ComponentParts, ComponentSender, adw, gtk};
 
 use crate::app::Presentation;
+use crate::reader::texture::texture_from;
+use crate::reader::{RemoteBook, RemoteOpen};
 
+use super::catalog::{Browsing, Covers, FeedPage, FeedState, Layout, fetch_cover, fetch_feed};
+use super::feed_view::FeedView;
 use super::server_dialog::ServerDialog;
 use super::servers::{Connection, ServerForm, describe_invalid, describe_remote, probe};
 
 pub struct LibraryInit {
     pub store: Rc<Store>,
     pub secrets: Arc<dyn SecretStore>,
+    /// Where pages, covers and books fetched from servers are kept.
+    pub cache: Arc<DiskCache>,
     pub presentation: Presentation,
 }
 
@@ -39,6 +52,29 @@ pub enum LibraryInput {
     TestConnection(ServerForm),
     /// Forget a server and its secret. The books stay on the server.
     DeleteServer(ServerId),
+    /// Browse the catalog of a server, from its root feed.
+    OpenServer(ServerId),
+    /// Open an entry of the feed on top, by its position in the feed: a link
+    /// leads to another feed, a book opens in a reader.
+    OpenEntry(usize),
+    /// Show the feed on top filtered or sorted by one of its facets.
+    OpenFacet(usize),
+    ReloadFeed,
+    /// Go back from the feed on top.
+    CloseFeed,
+    /// The view went back from the feed with this id.
+    FeedClosed(u64),
+    SetSort(SortOrder),
+    SetLayout(Layout),
+    ToggleLayout,
+    /// A cell that shows the cover at this URL came into view.
+    NeedCover(String),
+}
+
+/// What the library asks the application to do.
+#[derive(Debug)]
+pub enum LibraryOutput {
+    OpenBook(RemoteOpen),
 }
 
 #[derive(Debug)]
@@ -49,6 +85,21 @@ pub enum LibraryCommand {
     },
     /// The keyring was updated, or could not be.
     SecretStored(Result<(), String>),
+    FeedLoaded {
+        page: u64,
+        /// The connection the feed was fetched over.
+        catalog: Option<Arc<Catalog>>,
+        feed: Result<Feed, String>,
+    },
+    CoverLoaded {
+        url: String,
+        image: Option<PageImage>,
+    },
+    /// A book's file was downloaded, or could not be.
+    BookFile {
+        book: RemoteBook,
+        outcome: Result<PathBuf, String>,
+    },
 }
 
 /// The server being added or edited.
@@ -89,6 +140,12 @@ pub struct LibraryWindow {
     probes: u64,
     /// Messages to show briefly, oldest first.
     notices: Vec<String>,
+    cache: Arc<DiskCache>,
+    browsing: Option<Browsing>,
+    layout: Layout,
+    covers: Rc<RefCell<Covers>>,
+    /// The id of the feed page opened last.
+    last_page: u64,
 }
 
 impl fmt::Debug for LibraryWindow {
@@ -109,6 +166,23 @@ impl LibraryWindow {
     #[must_use]
     pub fn editor(&self) -> Option<&Editor> {
         self.editor.as_ref()
+    }
+
+    /// The catalog being browsed, if one is open.
+    #[must_use]
+    pub fn browsing(&self) -> Option<&Browsing> {
+        self.browsing.as_ref()
+    }
+
+    #[must_use]
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// Whether the cover at `url` has been fetched and decoded.
+    #[must_use]
+    pub fn has_cover(&self, url: &str) -> bool {
+        self.covers.borrow().is_loaded(url)
     }
 
     /// The messages shown to the user so far, oldest first.
@@ -223,8 +297,17 @@ impl LibraryWindow {
             return;
         }
         self.reload_servers();
+        if self
+            .browsing
+            .as_ref()
+            .is_some_and(|browsing| browsing.server.id == server)
+        {
+            self.browsing = None;
+        }
         let secrets = Arc::clone(&self.secrets);
+        let cache = Arc::clone(&self.cache);
         sender.spawn_oneshot_command(move || {
+            cache.remove_server(server);
             if let Err(error) = secrets.delete_secret(server) {
                 tracing::warn!(
                     error = &error as &dyn std::error::Error,
@@ -244,6 +327,9 @@ pub struct LibraryWidgets {
     /// The servers the list shows, to rebuild it only when they change.
     listed: Vec<Server>,
     dialog: Option<ServerDialog>,
+    navigation: adw::NavigationView,
+    /// The views of the feeds being browsed, the root first.
+    feed_views: Vec<FeedView>,
     /// How many of the model's notices have been shown.
     shown_notices: usize,
 }
@@ -254,6 +340,7 @@ impl fmt::Debug for LibraryWidgets {
     }
 }
 
+const LAYOUT_PREFERENCE: &str = "catalog.layout";
 const EMPTY_PAGE: &str = "empty";
 const SERVERS_PAGE: &str = "servers";
 
@@ -261,7 +348,7 @@ impl Component for LibraryWindow {
     type CommandOutput = LibraryCommand;
     type Init = LibraryInit;
     type Input = LibraryInput;
-    type Output = ();
+    type Output = LibraryOutput;
     type Root = adw::ApplicationWindow;
     type Widgets = LibraryWidgets;
 
@@ -278,6 +365,10 @@ impl Component for LibraryWindow {
         window: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        let layout = init.store.preference(LAYOUT_PREFERENCE).ok().flatten();
+        let layout = layout
+            .and_then(|name| Layout::named(&name))
+            .unwrap_or_default();
         let mut model = Self {
             store: init.store,
             secrets: init.secrets,
@@ -286,6 +377,11 @@ impl Component for LibraryWindow {
             editor: None,
             probes: 0,
             notices: Vec::new(),
+            cache: init.cache,
+            browsing: None,
+            layout,
+            covers: Rc::default(),
+            last_page: 0,
         };
         model.reload_servers();
 
@@ -360,7 +456,13 @@ impl Component for LibraryWindow {
                 move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::AddServer)
             })
             .build();
-        window.add_action_entries([add_action]);
+        let toggle_layout = gio::ActionEntry::builder("toggle-layout")
+            .activate({
+                let sender = sender.clone();
+                move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::ToggleLayout)
+            })
+            .build();
+        window.add_action_entries([add_action, toggle_layout]);
 
         let header = adw::HeaderBar::new();
         let add = gtk::Button::builder()
@@ -383,11 +485,29 @@ impl Component for LibraryWindow {
         header.pack_end(&open);
 
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&stack));
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
-        view.set_content(Some(&toasts));
-        window.set_content(Some(&view));
+        view.set_content(Some(&stack));
+        let navigation = adw::NavigationView::new();
+        navigation.add(
+            &adw::NavigationPage::builder()
+                .title("Bookwall")
+                .tag("servers")
+                .child(&view)
+                .build(),
+        );
+        navigation.connect_popped({
+            let sender = sender.clone();
+            move |_, page| {
+                // Feed pages are tagged with their ids.
+                let id = page.tag().and_then(|tag| tag.parse().ok());
+                if let Some(id) = id {
+                    sender.input(LibraryInput::FeedClosed(id));
+                }
+            }
+        });
+        toasts.set_child(Some(&navigation));
+        window.set_content(Some(&toasts));
 
         let mut widgets = LibraryWidgets {
             window,
@@ -396,6 +516,8 @@ impl Component for LibraryWindow {
             servers,
             listed: Vec::new(),
             dialog: None,
+            navigation,
+            feed_views: Vec::new(),
             shown_notices: 0,
         };
         model.sync(&mut widgets, &sender);
@@ -420,6 +542,26 @@ impl Component for LibraryWindow {
             LibraryInput::SubmitServer(form) => self.submit(form, &sender),
             LibraryInput::TestConnection(form) => self.test_connection(form, &sender),
             LibraryInput::DeleteServer(server) => self.delete(server, &sender),
+            LibraryInput::OpenServer(server) => self.open_server(server, &sender),
+            LibraryInput::OpenEntry(entry) => self.open_entry(entry, &sender),
+            LibraryInput::OpenFacet(facet) => self.open_facet(facet, &sender),
+            LibraryInput::ReloadFeed => self.load_top_feed(&sender),
+            LibraryInput::CloseFeed => self.close_feed(None),
+            LibraryInput::FeedClosed(page) => self.close_feed(Some(page)),
+            LibraryInput::SetSort(order) => {
+                if let Some(page) = self.top_feed_mut()
+                    && page.sort != order
+                {
+                    page.sort = order;
+                    page.revision += 1;
+                }
+            }
+            LibraryInput::SetLayout(layout) => self.set_layout(layout),
+            LibraryInput::ToggleLayout => self.set_layout(match self.layout {
+                Layout::Grid => Layout::List,
+                Layout::List => Layout::Grid,
+            }),
+            LibraryInput::NeedCover(url) => self.load_cover(url, &sender),
         }
         self.sync(widgets, &sender);
     }
@@ -444,6 +586,37 @@ impl Component for LibraryWindow {
             }
             LibraryCommand::SecretStored(Ok(())) => {}
             LibraryCommand::SecretStored(Err(notice)) => self.notices.push(notice),
+            LibraryCommand::FeedLoaded {
+                page,
+                catalog,
+                feed,
+            } => self.feed_loaded(page, catalog, feed),
+            LibraryCommand::CoverLoaded { url, image } => {
+                let texture = image.and_then(|image| texture_from(image).ok());
+                let loaded = texture.is_some();
+                self.covers.borrow_mut().finish(&url, texture);
+                if loaded {
+                    for view in &widgets.feed_views {
+                        view.cover_loaded(&url);
+                    }
+                }
+            }
+            LibraryCommand::BookFile { book, outcome } => match outcome {
+                Ok(path) => {
+                    let open = RemoteOpen {
+                        book,
+                        content: OpenBook::Epub(path),
+                        server_page: None,
+                    };
+                    // The application outlives its library window.
+                    let _ = sender.output(LibraryOutput::OpenBook(open));
+                }
+                Err(reason) => {
+                    let title = &book.title;
+                    self.notices
+                        .push(format!("「{title}」を開けませんでした: {reason}"));
+                }
+            },
         }
         self.sync(widgets, &sender);
     }
@@ -467,6 +640,28 @@ impl LibraryWindow {
             SERVERS_PAGE
         };
         widgets.stack.set_visible_child_name(page);
+
+        let pages = self.browsing.as_ref().map_or(&[][..], Browsing::pages);
+        let kept = widgets.feed_views.iter().zip(pages);
+        let kept = kept.take_while(|(view, page)| view.id == page.id).count();
+        while widgets.feed_views.len() > kept {
+            let Some(view) = widgets.feed_views.pop() else {
+                break;
+            };
+            // The view has gone back by itself when the user asked it to.
+            if widgets.navigation.visible_page().as_ref() == Some(&view.page) {
+                widgets.navigation.pop();
+            }
+        }
+        for page in &pages[kept..] {
+            let view = FeedView::new(page, &self.covers, sender);
+            view.page.set_tag(Some(&page.id.to_string()));
+            widgets.navigation.push(&view.page);
+            widgets.feed_views.push(view);
+        }
+        for (view, page) in widgets.feed_views.iter_mut().zip(pages) {
+            view.sync(page, self.layout);
+        }
 
         for notice in &self.notices[widgets.shown_notices..] {
             widgets.toasts.add_toast(adw::Toast::new(notice));
@@ -530,6 +725,12 @@ fn server_row(
     });
     row.add_suffix(&edit);
     row.add_suffix(&delete);
+    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+    row.set_activatable(true);
+    row.connect_activated({
+        let sender = sender.clone();
+        move |_| sender.input(LibraryInput::OpenServer(id))
+    });
     row
 }
 
@@ -560,4 +761,237 @@ fn confirm_delete(
 /// Row titles are Pango markup.
 fn glib_escape(text: &str) -> String {
     gtk::glib::markup_escape_text(text).to_string()
+}
+
+/// Browsing a catalog.
+impl LibraryWindow {
+    fn top_feed(&self) -> Option<&FeedPage> {
+        self.browsing.as_ref()?.pages.last()
+    }
+
+    fn top_feed_mut(&mut self) -> Option<&mut FeedPage> {
+        self.browsing.as_mut()?.pages.last_mut()
+    }
+
+    fn open_server(&mut self, server: ServerId, sender: &ComponentSender<Self>) {
+        let Some(server) = self.servers.iter().find(|known| known.id == server) else {
+            return;
+        };
+        let url = server.profile.base_url().clone();
+        let title = server.profile.name().to_owned();
+        self.browsing = Some(Browsing {
+            server: server.clone(),
+            catalog: None,
+            pages: Vec::new(),
+        });
+        self.push_feed(url, title, sender);
+    }
+
+    fn push_feed(&mut self, url: url::Url, title: String, sender: &ComponentSender<Self>) {
+        let Some(browsing) = &mut self.browsing else {
+            return;
+        };
+        self.last_page += 1;
+        browsing.pages.push(FeedPage {
+            id: self.last_page,
+            url,
+            title,
+            state: FeedState::Loading,
+            sort: SortOrder::default(),
+            revision: 0,
+        });
+        self.load_top_feed(sender);
+    }
+
+    fn load_top_feed(&mut self, sender: &ComponentSender<Self>) {
+        let Some(browsing) = &mut self.browsing else {
+            return;
+        };
+        let Some(page) = browsing.pages.last_mut() else {
+            return;
+        };
+        page.set_state(FeedState::Loading);
+        let (id, url) = (page.id, page.url.clone());
+        let server = browsing.server.clone();
+        let catalog = browsing.catalog.clone();
+        let secrets = Arc::clone(&self.secrets);
+        let cache = Arc::clone(&self.cache);
+        sender.spawn_oneshot_command(move || {
+            let (catalog, feed) = fetch_feed(&server, catalog, &*secrets, &cache, &url);
+            LibraryCommand::FeedLoaded {
+                page: id,
+                catalog,
+                feed,
+            }
+        });
+    }
+
+    fn feed_loaded(
+        &mut self,
+        page: u64,
+        catalog: Option<Arc<Catalog>>,
+        feed: Result<Feed, String>,
+    ) {
+        let Some(browsing) = &mut self.browsing else {
+            return;
+        };
+        // The page may have been left while its feed was on the way.
+        let Some(index) = browsing.pages.iter().position(|known| known.id == page) else {
+            return;
+        };
+        if browsing.catalog.is_none() {
+            browsing.catalog = catalog;
+        }
+        if index == 0
+            && let Ok(feed) = &feed
+        {
+            let template = feed.links.progress_sync.as_deref();
+            if let Err(error) = self.store.set_progress_sync(browsing.server.id, template) {
+                tracing::warn!(%error, "cannot record where the server syncs progress");
+            }
+            browsing.server.progress_sync = template.map(str::to_owned);
+            let known = self.servers.iter_mut();
+            if let Some(known) = known
+                .into_iter()
+                .find(|known| known.id == browsing.server.id)
+            {
+                known
+                    .progress_sync
+                    .clone_from(&browsing.server.progress_sync);
+            }
+        }
+        browsing.pages[index].set_state(match feed {
+            Ok(feed) => FeedState::Loaded(feed),
+            Err(reason) => FeedState::Failed(reason),
+        });
+    }
+
+    fn open_entry(&mut self, entry: usize, sender: &ComponentSender<Self>) {
+        let Some(page) = self.top_feed() else {
+            return;
+        };
+        let Some(entry) = page.feed().and_then(|feed| feed.entries.get(entry)) else {
+            return;
+        };
+        let feed_url = page.url.clone();
+        match entry.clone() {
+            Entry::Navigation(navigation) => match feed_url.join(&navigation.href) {
+                Ok(url) => self.push_feed(url, navigation.title, sender),
+                Err(_) => self
+                    .notices
+                    .push("リンク先の URL が正しくありません".to_owned()),
+            },
+            Entry::Book(book) => self.open_book(&feed_url, book, sender),
+        }
+    }
+
+    fn open_book(&mut self, feed_url: &url::Url, book: Book, sender: &ComponentSender<Self>) {
+        let Some(browsing) = &self.browsing else {
+            return;
+        };
+        let Some(catalog) = browsing.catalog.clone() else {
+            return;
+        };
+        let remote = RemoteBook {
+            server: browsing.server.id,
+            id: book.id.clone(),
+            title: book.title.clone(),
+        };
+        let streamed = book
+            .pages
+            .as_ref()
+            .is_some_and(|pages| pages.page_count > 0);
+        if streamed && let Some(source) = catalog.page_source(feed_url, &book) {
+            let open = RemoteOpen {
+                book: remote,
+                content: OpenBook::Pages {
+                    source: Arc::new(source),
+                    start_page: None,
+                    toc: Vec::new(),
+                },
+                server_page: book.pages.as_ref().and_then(|pages| pages.last_read),
+            };
+            // The application outlives its library window.
+            let _ = sender.output(LibraryOutput::OpenBook(open));
+        } else if book.is_epub() && book.acquisition.is_some() {
+            self.notices
+                .push(format!("「{}」をダウンロードしています", book.title));
+            let feed_url = feed_url.clone();
+            sender.spawn_oneshot_command(move || {
+                let outcome = catalog.book_file(&feed_url, &book).map_err(|error| {
+                    tracing::warn!(
+                        error = &error as &dyn std::error::Error,
+                        "cannot download a book"
+                    );
+                    match &error {
+                        bookwall_core::catalog::BookFileError::NoFile => {
+                            "ダウンロードできるファイルがありません".to_owned()
+                        }
+                        bookwall_core::catalog::BookFileError::Download(error) => {
+                            describe_remote(error)
+                        }
+                    }
+                });
+                LibraryCommand::BookFile {
+                    book: remote,
+                    outcome,
+                }
+            });
+        } else {
+            self.notices.push(format!(
+                "「{}」はこのリーダーで開けない形式です",
+                book.title
+            ));
+        }
+    }
+
+    fn open_facet(&mut self, facet: usize, sender: &ComponentSender<Self>) {
+        let Some(page) = self.top_feed_mut() else {
+            return;
+        };
+        let facet = page.feed().and_then(|feed| feed.facets.get(facet));
+        let Some(url) = facet.and_then(|facet| page.url.join(&facet.href).ok()) else {
+            return;
+        };
+        page.url = url;
+        self.load_top_feed(sender);
+    }
+
+    /// Goes back from the feed on top; from `page` only while it is on top.
+    fn close_feed(&mut self, page: Option<u64>) {
+        let Some(browsing) = &mut self.browsing else {
+            return;
+        };
+        let on_top = browsing.pages.last().map(|top| top.id);
+        if page.is_none() || page == on_top {
+            browsing.pages.pop();
+        }
+        if browsing.pages.is_empty() {
+            self.browsing = None;
+        }
+    }
+
+    fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+        if let Err(error) = self.store.set_preference(LAYOUT_PREFERENCE, layout.name()) {
+            tracing::warn!(%error, "cannot save the catalog layout");
+        }
+    }
+
+    fn load_cover(&mut self, url: String, sender: &ComponentSender<Self>) {
+        let catalog = self
+            .browsing
+            .as_ref()
+            .and_then(|browsing| browsing.catalog.clone());
+        let Some(catalog) = catalog else {
+            return;
+        };
+        if !self.covers.borrow_mut().start(&url) {
+            return;
+        }
+        sender.spawn_oneshot_command(move || {
+            let image = fetch_cover(&catalog, &url);
+            LibraryCommand::CoverLoaded { url, image }
+        });
+    }
 }

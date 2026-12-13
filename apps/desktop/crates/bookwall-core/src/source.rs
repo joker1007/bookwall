@@ -2,6 +2,7 @@
 
 mod archive;
 mod image_dir;
+mod remote;
 
 use std::fmt::Debug;
 use std::io;
@@ -9,6 +10,7 @@ use std::path::PathBuf;
 
 pub use archive::ArchiveSource;
 pub use image_dir::ImageDirSource;
+pub use remote::RemotePageSource;
 
 use crate::page::PageImage;
 

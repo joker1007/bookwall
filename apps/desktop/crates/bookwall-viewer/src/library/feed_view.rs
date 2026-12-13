@@ -1,0 +1,576 @@
+//! The widgets that show one feed of a catalog.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use bookwall_core::catalog::SortOrder;
+use bookwall_core::opds::Entry;
+use relm4::adw::prelude::*;
+use relm4::gtk::{gio, glib, pango};
+use relm4::{ComponentSender, adw, gtk};
+
+use super::catalog::{Covers, FeedPage, FeedState, Layout};
+use super::window::{LibraryInput, LibraryWindow};
+
+const GRID_COVER: (i32, i32) = (160, 226);
+const LIST_COVER: (i32, i32) = (64, 90);
+
+const LOADING: &str = "loading";
+const FAILED: &str = "failed";
+const EMPTY: &str = "empty";
+const ENTRIES: &str = "entries";
+
+/// What a cell shows of an entry.
+#[derive(Clone)]
+struct Card {
+    /// The entry's position in the feed.
+    entry: usize,
+    title: String,
+    /// Authors, tags and the summary, for the list layout.
+    details: Vec<String>,
+    /// The URL of the cover.
+    cover: Option<String>,
+    /// The icon shown while there is no cover.
+    icon: &'static str,
+    /// Pages read and pages in all, when the server knows.
+    progress: Option<(usize, usize)>,
+}
+
+fn cards(page: &FeedPage) -> Vec<Card> {
+    let resolve = |href: &Option<String>| {
+        let href = href.as_deref()?;
+        page.url().join(href).ok().map(String::from)
+    };
+    let entries = page.entries();
+    let card = |(index, entry): (usize, &Entry)| match entry {
+        Entry::Navigation(navigation) => Card {
+            entry: index,
+            title: navigation.title.clone(),
+            details: navigation.summary.iter().cloned().collect(),
+            cover: resolve(&navigation.cover.thumbnail)
+                .or_else(|| resolve(&navigation.cover.image)),
+            icon: "folder-symbolic",
+            progress: None,
+        },
+        Entry::Book(book) => {
+            let mut details = Vec::new();
+            if !book.authors.is_empty() {
+                details.push(book.authors.join(", "));
+            }
+            if !book.tags.is_empty() {
+                details.push(book.tags.join(" · "));
+            }
+            details.extend(book.summary.clone());
+            let pages = book.pages.as_ref();
+            Card {
+                entry: index,
+                title: book.title.clone(),
+                details,
+                cover: resolve(&book.cover.thumbnail).or_else(|| resolve(&book.cover.image)),
+                icon: "x-office-document-symbolic",
+                progress: pages.and_then(|pages| Some((pages.last_read? + 1, pages.page_count))),
+            }
+        }
+    };
+    entries.into_iter().map(card).collect()
+}
+
+fn sort_label(order: SortOrder) -> &'static str {
+    match order {
+        SortOrder::Catalog => "サーバーの順",
+        SortOrder::Title => "タイトル順",
+        SortOrder::Author => "著者順",
+        SortOrder::Newest => "追加が新しい順",
+    }
+}
+
+pub(super) struct FeedView {
+    pub(super) id: u64,
+    pub(super) page: adw::NavigationPage,
+    stack: gtk::Stack,
+    failure: adw::StatusPage,
+    grid: gtk::GridView,
+    cells: gio::ListStore,
+    grid_cells: gtk::SignalListItemFactory,
+    list_cells: gtk::SignalListItemFactory,
+    sort: gtk::DropDown,
+    facets: gtk::MenuButton,
+    facet_rows: gtk::ListBox,
+    /// What is on screen, to rebuild only what changed.
+    shown: Option<(u64, Layout)>,
+    /// The cells that show each cover.
+    cover_cells: HashMap<String, Vec<u32>>,
+}
+
+impl FeedView {
+    pub(super) fn new(
+        page: &FeedPage,
+        covers: &Rc<RefCell<Covers>>,
+        sender: &ComponentSender<LibraryWindow>,
+    ) -> Self {
+        let cells = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let grid = gtk::GridView::builder()
+            .model(&gtk::NoSelection::new(Some(cells.clone())))
+            .single_click_activate(true)
+            .build();
+        grid.connect_activate({
+            let (cells, sender) = (cells.clone(), sender.clone());
+            move |_, position| {
+                let Some(cell) = cells.item(position).and_downcast::<glib::BoxedAnyObject>() else {
+                    return;
+                };
+                sender.input(LibraryInput::OpenEntry(cell.borrow::<Card>().entry));
+            }
+        });
+
+        let failure = adw::StatusPage::builder()
+            .icon_name("dialog-error-symbolic")
+            .title("フィードを読み込めませんでした")
+            .build();
+        let retry = gtk::Button::builder()
+            .label("再読み込み")
+            .halign(gtk::Align::Center)
+            .css_classes(["pill"])
+            .build();
+        retry.connect_clicked({
+            let sender = sender.clone();
+            move |_| sender.input(LibraryInput::ReloadFeed)
+        });
+        failure.set_child(Some(&retry));
+
+        let spinner = gtk::Spinner::builder()
+            .spinning(true)
+            .width_request(32)
+            .height_request(32)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build();
+        let empty = adw::StatusPage::builder()
+            .icon_name("folder-symbolic")
+            .title("何もありません")
+            .build();
+        let stack = gtk::Stack::new();
+        stack.add_named(&spinner, Some(LOADING));
+        stack.add_named(&failure, Some(FAILED));
+        stack.add_named(&empty, Some(EMPTY));
+        let scrolled = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&grid)
+            .build();
+        stack.add_named(&scrolled, Some(ENTRIES));
+
+        let labels: Vec<&str> = SortOrder::ALL
+            .iter()
+            .map(|order| sort_label(*order))
+            .collect();
+        let sort = gtk::DropDown::from_strings(&labels);
+        sort.set_tooltip_text(Some("並び順"));
+        sort.connect_selected_notify({
+            let sender = sender.clone();
+            move |sort| {
+                let order = SortOrder::ALL[sort.selected() as usize];
+                sender.input(LibraryInput::SetSort(order));
+            }
+        });
+        let facet_rows = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        let facet_popover = gtk::Popover::builder()
+            .child(
+                &gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .propagate_natural_height(true)
+                    .max_content_height(480)
+                    .min_content_width(240)
+                    .child(&facet_rows)
+                    .build(),
+            )
+            .build();
+        facet_rows.connect_row_activated({
+            let (sender, popover) = (sender.clone(), facet_popover.clone());
+            move |_, row| {
+                // Rows carry the facet's position in the feed as their name.
+                if let Ok(facet) = row.widget_name().parse::<usize>() {
+                    popover.popdown();
+                    sender.input(LibraryInput::OpenFacet(facet));
+                }
+            }
+        });
+        let facets = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text("絞り込みと並び替え")
+            .popover(&facet_popover)
+            .visible(false)
+            .build();
+        let layout = gtk::Button::builder()
+            .icon_name("view-list-symbolic")
+            .tooltip_text("グリッド表示とリスト表示を切り替える")
+            .action_name("win.toggle-layout")
+            .build();
+        let reload = gtk::Button::builder()
+            .icon_name("view-refresh-symbolic")
+            .tooltip_text("再読み込み")
+            .build();
+        reload.connect_clicked({
+            let sender = sender.clone();
+            move |_| sender.input(LibraryInput::ReloadFeed)
+        });
+
+        let header = adw::HeaderBar::new();
+        header.pack_end(&facets);
+        header.pack_end(&layout);
+        header.pack_end(&sort);
+        header.pack_end(&reload);
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.set_content(Some(&stack));
+
+        Self {
+            id: page.id,
+            page: adw::NavigationPage::new(&view, page.title()),
+            stack,
+            failure,
+            grid,
+            cells,
+            grid_cells: cell_factory(Layout::Grid, covers, sender),
+            list_cells: cell_factory(Layout::List, covers, sender),
+            sort,
+            facets,
+            facet_rows,
+            shown: None,
+            cover_cells: HashMap::new(),
+        }
+    }
+
+    pub(super) fn sync(&mut self, page: &FeedPage, layout: Layout) {
+        let showing = (page.revision, layout);
+        if self.shown == Some(showing) {
+            return;
+        }
+        if self.shown.map(|(_, shown)| shown) != Some(layout) {
+            let (factory, columns) = match layout {
+                Layout::Grid => (&self.grid_cells, (2, 12)),
+                Layout::List => (&self.list_cells, (1, 1)),
+            };
+            self.grid.set_factory(Some(factory));
+            self.grid.set_min_columns(columns.0);
+            self.grid.set_max_columns(columns.1);
+        }
+        if self.shown.map(|(revision, _)| revision) != Some(page.revision) {
+            self.show(page);
+        }
+        self.shown = Some(showing);
+    }
+
+    fn show(&mut self, page: &FeedPage) {
+        let position = SortOrder::ALL
+            .iter()
+            .position(|order| *order == page.sort());
+        self.sort.set_selected(position.unwrap_or(0) as u32);
+        let cards = cards(page);
+        self.cover_cells.clear();
+        for (position, card) in cards.iter().enumerate() {
+            if let Some(cover) = &card.cover {
+                let cells = self.cover_cells.entry(cover.clone()).or_default();
+                cells.push(position as u32);
+            }
+        }
+        let visible = match page.state() {
+            FeedState::Loading => LOADING,
+            FeedState::Failed(reason) => {
+                self.failure
+                    .set_description(Some(&glib::markup_escape_text(reason)));
+                FAILED
+            }
+            FeedState::Loaded(_) if cards.is_empty() => EMPTY,
+            FeedState::Loaded(_) => ENTRIES,
+        };
+        self.stack.set_visible_child_name(visible);
+        let cells: Vec<glib::BoxedAnyObject> =
+            cards.into_iter().map(glib::BoxedAnyObject::new).collect();
+        self.cells.splice(0, self.cells.n_items(), &cells);
+        self.show_facets(page);
+    }
+
+    fn show_facets(&self, page: &FeedPage) {
+        self.facet_rows.remove_all();
+        let facets = page.feed().map_or(&[][..], |feed| &feed.facets);
+        self.facets.set_visible(!facets.is_empty());
+        let mut group = None;
+        for (index, facet) in facets.iter().enumerate() {
+            if facet.group != group {
+                group.clone_from(&facet.group);
+                let heading = gtk::Label::builder()
+                    .label(facet.group.as_deref().unwrap_or_default())
+                    .xalign(0.0)
+                    .margin_top(6)
+                    .margin_start(6)
+                    .css_classes(["caption-heading", "dim-label"])
+                    .build();
+                let row = gtk::ListBoxRow::builder()
+                    .child(&heading)
+                    .activatable(false)
+                    .selectable(false)
+                    .build();
+                self.facet_rows.append(&row);
+            }
+            let title = facet.title.as_deref().unwrap_or(&facet.href);
+            let label = match facet.count {
+                Some(count) => format!("{title} ({count})"),
+                None => title.to_owned(),
+            };
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let name = gtk::Label::builder()
+                .label(label)
+                .xalign(0.0)
+                .hexpand(true)
+                .build();
+            line.append(&name);
+            if facet.active {
+                line.append(&gtk::Image::from_icon_name("object-select-symbolic"));
+            }
+            let row = gtk::ListBoxRow::builder()
+                .child(&line)
+                .name(index.to_string())
+                .build();
+            self.facet_rows.append(&row);
+        }
+    }
+
+    /// Redraws the cells that show the cover at `url`, which has arrived.
+    pub(super) fn cover_loaded(&self, url: &str) {
+        for &position in self.cover_cells.get(url).into_iter().flatten() {
+            let cell = self.cells.item(position);
+            let Some(cell) = cell.and_downcast::<glib::BoxedAnyObject>() else {
+                continue;
+            };
+            // A cell is bound again only when its item is another object.
+            let card = cell.borrow::<Card>().clone();
+            let renewed = glib::BoxedAnyObject::new(card);
+            self.cells.splice(position, 1, &[renewed]);
+        }
+    }
+}
+
+fn cell_factory(
+    layout: Layout,
+    covers: &Rc<RefCell<Covers>>,
+    sender: &ComponentSender<LibraryWindow>,
+) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(move |_, item| {
+        let item = item
+            .downcast_ref::<gtk::ListItem>()
+            .expect("a grid view hands out list items");
+        item.set_child(Some(&Cell::new(layout).root));
+    });
+    factory.connect_bind({
+        let (covers, sender) = (Rc::clone(covers), sender.clone());
+        move |_, item| {
+            let item = item
+                .downcast_ref::<gtk::ListItem>()
+                .expect("a grid view hands out list items");
+            let (Some(cell), Some(card)) = (
+                item.child().and_then(|root| Cell::of(&root, layout)),
+                item.item().and_downcast::<glib::BoxedAnyObject>(),
+            ) else {
+                return;
+            };
+            let card = card.borrow::<Card>();
+            cell.show(&card);
+            let Some(url) = &card.cover else {
+                return;
+            };
+            let texture = covers.borrow_mut().texture(url);
+            match texture {
+                Some(texture) => cell.show_cover(&texture),
+                None => sender.input(LibraryInput::NeedCover(url.clone())),
+            }
+        }
+    });
+    factory
+}
+
+/// The widgets of one cell.
+struct Cell {
+    root: gtk::Box,
+    cover: gtk::Picture,
+    /// Stands in for the cover while there is none.
+    placeholder: gtk::Image,
+    title: gtk::Label,
+    progress: gtk::ProgressBar,
+    /// Only in the list layout.
+    details: Option<gtk::Label>,
+}
+
+impl Cell {
+    fn new(layout: Layout) -> Self {
+        let ((width, height), icon_size) = match layout {
+            Layout::Grid => (GRID_COVER, 64),
+            Layout::List => (LIST_COVER, 32),
+        };
+        let cover = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Contain)
+            .can_shrink(true)
+            .hexpand(true)
+            .vexpand(true)
+            .visible(false)
+            .build();
+        let placeholder = gtk::Image::builder()
+            .pixel_size(icon_size)
+            .hexpand(true)
+            .vexpand(true)
+            .css_classes(["dim-label"])
+            .build();
+        // Keeps the cell's shape whatever it shows, and the picture from
+        // stretching to the width of its column.
+        let frame = gtk::Box::builder()
+            .width_request(width)
+            .height_request(height)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .hexpand(false)
+            .vexpand(false)
+            .build();
+        frame.append(&cover);
+        frame.append(&placeholder);
+        let progress = gtk::ProgressBar::new();
+        let title = gtk::Label::builder()
+            .wrap(true)
+            .wrap_mode(pango::WrapMode::WordChar)
+            .lines(2)
+            .ellipsize(pango::EllipsizeMode::End)
+            .build();
+        match layout {
+            Layout::Grid => {
+                title.set_justify(gtk::Justification::Center);
+                title.set_max_width_chars(16);
+                let root = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .spacing(6)
+                    .margin_top(8)
+                    .margin_bottom(8)
+                    .margin_start(8)
+                    .margin_end(8)
+                    .build();
+                root.append(&frame);
+                root.append(&progress);
+                root.append(&title);
+                Self {
+                    root,
+                    cover,
+                    placeholder,
+                    title,
+                    progress,
+                    details: None,
+                }
+            }
+            Layout::List => {
+                title.set_xalign(0.0);
+                title.add_css_class("heading");
+                let details = gtk::Label::builder()
+                    .xalign(0.0)
+                    .wrap(true)
+                    .wrap_mode(pango::WrapMode::WordChar)
+                    .lines(3)
+                    .ellipsize(pango::EllipsizeMode::End)
+                    .css_classes(["dim-label"])
+                    .build();
+                let text = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .spacing(4)
+                    .hexpand(true)
+                    .valign(gtk::Align::Center)
+                    .build();
+                text.append(&title);
+                text.append(&details);
+                text.append(&progress);
+                let root = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(12)
+                    .margin_top(6)
+                    .margin_bottom(6)
+                    .margin_start(12)
+                    .margin_end(12)
+                    .build();
+                root.append(&frame);
+                root.append(&text);
+                Self {
+                    root,
+                    cover,
+                    placeholder,
+                    title,
+                    progress,
+                    details: Some(details),
+                }
+            }
+        }
+    }
+
+    /// Finds the widgets of a cell made by [`Self::new`] from its root.
+    fn of(root: &gtk::Widget, layout: Layout) -> Option<Self> {
+        let root = root.clone().downcast::<gtk::Box>().ok()?;
+        let frame = root.first_child()?;
+        let cover = frame.first_child()?;
+        let placeholder = cover.next_sibling()?.downcast().ok()?;
+        let cover = cover.downcast().ok()?;
+        match layout {
+            Layout::Grid => {
+                let progress = frame.next_sibling()?;
+                let title = progress.next_sibling()?.downcast().ok()?;
+                Some(Self {
+                    root,
+                    cover,
+                    placeholder,
+                    title,
+                    progress: progress.downcast().ok()?,
+                    details: None,
+                })
+            }
+            Layout::List => {
+                let title = frame.next_sibling()?.first_child()?;
+                let details = title.next_sibling()?;
+                let progress = details.next_sibling()?.downcast().ok()?;
+                Some(Self {
+                    root,
+                    cover,
+                    placeholder,
+                    title: title.downcast().ok()?,
+                    progress,
+                    details: Some(details.downcast().ok()?),
+                })
+            }
+        }
+    }
+
+    fn show(&self, card: &Card) {
+        self.title.set_label(&card.title);
+        self.title.set_tooltip_text(Some(&card.title));
+        self.cover.set_paintable(gtk::gdk::Paintable::NONE);
+        self.cover.set_visible(false);
+        self.placeholder.set_icon_name(Some(card.icon));
+        self.placeholder.set_visible(true);
+        self.progress.set_visible(card.progress.is_some());
+        if let Some((read, count)) = card.progress {
+            self.progress
+                .set_fraction(read as f64 / count.max(1) as f64);
+            self.progress
+                .set_tooltip_text(Some(&format!("{read} / {count} ページ")));
+        }
+        if let Some(details) = &self.details {
+            let mut lines = card.details.clone();
+            if let Some((read, count)) = card.progress {
+                lines.push(format!("{read} / {count} ページ"));
+            }
+            details.set_label(&lines.join("\n"));
+            details.set_visible(!lines.is_empty());
+        }
+    }
+
+    fn show_cover(&self, texture: &gtk::gdk::Texture) {
+        self.cover.set_paintable(Some(texture));
+        self.cover.set_visible(true);
+        self.placeholder.set_visible(false);
+    }
+}

@@ -1,14 +1,14 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use bookwall_core::book::OpenBook;
 use bookwall_core::epub::EpubEvent;
-use bookwall_core::local::{LocalBook, LocalTarget};
 use bookwall_core::pdf::TocEntry;
 use bookwall_core::reader::{
     ClickZone, FitMode, Outcome, Placement, ReaderAction, ReaderSession, ReadingDirection, Side,
     Size, SpreadMode, StepSize,
 };
-use bookwall_core::store::{BookKey, Store};
+use bookwall_core::store::Store;
 use relm4::adw::prelude::*;
 use relm4::gtk::{self, gdk, gio, glib};
 use relm4::{Component, ComponentParts, ComponentSender, adw};
@@ -18,6 +18,7 @@ use crate::input_settings::InputSettings;
 
 use super::epub::{EpubReader, EpubSettingChange, EpubWidgets};
 use super::input;
+use super::origin::BookOrigin;
 use super::page_view::PageView;
 use super::pages::{PageLoaded, Pages};
 use super::progress::page_saver;
@@ -32,19 +33,21 @@ const SCRUB_PREVIEW_LINGER: Duration = Duration::from_millis(900);
 /// What a reader window is opened with.
 #[derive(Debug)]
 pub struct ReaderInit {
-    pub target: LocalTarget,
-    pub book: LocalBook,
+    pub origin: BookOrigin,
+    pub book: OpenBook,
     pub store: Rc<Store>,
     pub input: Rc<InputSettings>,
     pub presentation: Presentation,
     /// Page to start on, counted from 0; overrides the saved position.
     pub start_page: Option<usize>,
+    /// The page a server knows was read last, used when none is saved here.
+    pub server_page: Option<usize>,
     pub fullscreen: bool,
 }
 
 #[derive(Debug)]
 pub struct ReaderWindow {
-    target: LocalTarget,
+    origin: BookOrigin,
     fullscreen: bool,
     /// Whether the header bar and the page slider are shown over the page.
     menu_visible: bool,
@@ -166,8 +169,8 @@ struct PageWidgets {
 
 impl ReaderWindow {
     #[must_use]
-    pub fn target(&self) -> &LocalTarget {
-        &self.target
+    pub fn origin(&self) -> &BookOrigin {
+        &self.origin
     }
 
     #[must_use]
@@ -260,12 +263,7 @@ impl Component for ReaderWindow {
         window: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let name = init
-            .target
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = init.origin.title();
         window.set_title(Some(&name));
         let title = adw::WindowTitle::new(&name, "");
         let header = adw::HeaderBar::builder().title_widget(&title).build();
@@ -283,13 +281,13 @@ impl Component for ReaderWindow {
         let mut toc = Vec::new();
         let (mut epub, mut epub_widgets) = (None, None);
         let (pages, thumbnails, page_widgets) = match init.book {
-            LocalBook::Pages {
+            OpenBook::Pages {
                 source,
                 start_page,
                 toc: entries,
             } => {
                 toc = entries;
-                let key = BookKey::local(&init.target.path);
+                let key = init.origin.key();
                 let saved = init.store.reader_state(&key).unwrap_or_else(|error| {
                     tracing::warn!(%error, "cannot read the saved reader state");
                     None
@@ -298,6 +296,7 @@ impl Component for ReaderWindow {
                     .start_page
                     .or(start_page)
                     .or(saved.map(|saved| saved.current_page))
+                    .or(init.server_page)
                     .unwrap_or(0);
                 let settings = saved.map(|saved| saved.settings).unwrap_or_default();
                 let session = ReaderSession::new(source.page_count(), start, settings);
@@ -338,9 +337,14 @@ impl Component for ReaderWindow {
                     Some(widgets),
                 )
             }
-            LocalBook::Epub(path) => {
-                let (reader, book_view) =
-                    EpubReader::open(&path, init.store, init.presentation, &sender);
+            OpenBook::Epub(path) => {
+                let (reader, book_view) = EpubReader::open(
+                    &path,
+                    init.origin.key(),
+                    init.store,
+                    init.presentation,
+                    &sender,
+                );
                 let widgets = EpubWidgets::new(&book_view, &sender);
                 // Reflowed text is laid out between the bars, not under them.
                 toolbar.set_extend_content_to_top_edge(false);
@@ -371,7 +375,7 @@ impl Component for ReaderWindow {
         });
 
         let mut model = Self {
-            target: init.target,
+            origin: init.origin,
             fullscreen: init.fullscreen,
             menu_visible: !init.fullscreen,
             thumbnails_visible: false,

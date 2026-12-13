@@ -28,6 +28,8 @@ impl Feed {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FeedLinks {
     pub this: Option<String>,
+    /// The feed that continues this one, when the server splits long feeds.
+    pub next: Option<String>,
     /// Where a Bookwall server syncs reading progress, with a book id placeholder.
     pub progress_sync: Option<String>,
     /// Where a Bookwall server takes books to mark as favorites.

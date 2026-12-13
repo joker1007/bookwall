@@ -107,6 +107,7 @@ pub(super) fn describe_remote(error: &RemoteError) -> String {
         RemoteError::Connect(_) => format!("サーバーに接続できません: {}", root_cause(error)),
         RemoteError::Transport(_) => format!("通信に失敗しました: {}", root_cause(error)),
         RemoteError::Feed(_) => "OPDS フィードではない応答が返りました".to_owned(),
+        RemoteError::Store(_) => "ダウンロードした内容を保存できませんでした".to_owned(),
     }
 }
 

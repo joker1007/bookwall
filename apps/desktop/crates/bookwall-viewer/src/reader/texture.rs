@@ -3,7 +3,7 @@ use relm4::gtk::{gdk, glib, prelude::*};
 
 /// Wraps decoded pixels in a texture without copying them. Returns the
 /// texture and the bytes it holds.
-pub(super) fn texture_from(image: PageImage) -> Result<(gdk::Texture, usize), String> {
+pub(crate) fn texture_from(image: PageImage) -> Result<(gdk::Texture, usize), String> {
     let format = match image.format {
         PixelFormat::Rgb8 => gdk::MemoryFormat::R8g8b8,
         PixelFormat::Rgba8 => gdk::MemoryFormat::R8g8b8a8,
@@ -22,7 +22,7 @@ pub(super) fn texture_from(image: PageImage) -> Result<(gdk::Texture, usize), St
 }
 
 /// An error and its causes on one line.
-pub(super) fn describe(error: &dyn std::error::Error) -> String {
+pub(crate) fn describe(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {

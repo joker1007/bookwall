@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use bookwall_core::config::ConfigFile;
+use bookwall_core::disk_cache::DiskCache;
 use bookwall_core::epub::{EpubCommand, EpubSettings};
 use bookwall_core::local::LocalKind;
 use bookwall_core::reader::{BookSettings, ReaderSession, Shown};
@@ -16,8 +17,10 @@ use bookwall_core::store::Store;
 use bookwall_viewer::app::{App, Presentation};
 use bookwall_viewer::cli::Cli;
 use bookwall_viewer::input_settings::InputSettings;
-use bookwall_viewer::library::{Connection, LibraryInput, LibraryWindow, ServerForm};
-use bookwall_viewer::reader::{ReaderInput, ReaderWindow, SettingChange};
+use bookwall_viewer::library::{
+    Connection, FeedState, Layout, LibraryInput, LibraryWindow, ServerForm,
+};
+use bookwall_viewer::reader::{BookOrigin, ReaderInput, ReaderWindow, SettingChange};
 use clap::Parser;
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
@@ -30,6 +33,8 @@ pub struct AppRobot {
     app: App,
     gtk_app: adw::Application,
     secrets: Arc<MemorySecrets>,
+    /// Holds what is fetched from servers for as long as the application runs.
+    cache_dir: tempfile::TempDir,
 }
 
 impl AppRobot {
@@ -79,10 +84,21 @@ impl AppRobot {
             });
             let secrets = Arc::new(MemorySecrets::new());
             let shared: Arc<dyn SecretStore> = secrets.clone();
+            let cache_dir = tempfile::TempDir::new().expect("tempdir");
+            let cache = DiskCache::open(cache_dir.path(), 64 << 20).expect("a cache opens");
+            let app = App::new(
+                &gtk_app,
+                Presentation::Hidden,
+                store,
+                input,
+                shared,
+                Arc::new(cache),
+            );
             let robot = AppRobot {
-                app: App::new(&gtk_app, Presentation::Hidden, store, input, shared),
+                app,
                 gtk_app,
                 secrets,
+                cache_dir,
             };
             scenario(&robot);
             for window in robot.gtk_app.windows() {
@@ -144,6 +160,14 @@ impl AppRobot {
 
     pub fn assert_library_open(&self, open: bool) -> &Self {
         assert_eq!(self.app.is_library_open(), open, "library window open");
+        self
+    }
+
+    /// Waits until `count` reader windows are open.
+    pub fn await_reader_count(&self, count: usize) -> &Self {
+        wait_until(&format!("{count} reader windows are open"), || {
+            self.app.with_readers(<[_]>::len) == count
+        });
         self
     }
 
@@ -212,11 +236,23 @@ impl ReaderRobot {
     }
 
     pub fn assert_book(&self, kind: LocalKind, path: &Path) -> &Self {
-        let (actual_kind, actual_path) =
-            self.inspect(|reader| (reader.target().kind, reader.target().path.clone()));
+        let (actual_kind, actual_path) = self.inspect(|reader| match reader.origin() {
+            BookOrigin::Local(target) => (target.kind, target.path.clone()),
+            BookOrigin::Remote(book) => panic!("the book is {book:?}, not a local one"),
+        });
         assert_eq!(actual_kind, kind, "kind of {}", path.display());
         let expected = path.canonicalize().expect("expected path exists");
         assert_eq!(actual_path, expected);
+        self
+    }
+
+    /// Asserts that the book is the one a server's catalog calls `id`.
+    pub fn assert_remote_book(&self, id: &str, title: &str) -> &Self {
+        let actual = self.inspect(|reader| match reader.origin() {
+            BookOrigin::Remote(book) => (book.id.clone(), book.title.clone()),
+            BookOrigin::Local(target) => panic!("the book is {target:?}, not a remote one"),
+        });
+        assert_eq!(actual, (id.to_owned(), title.to_owned()));
         self
     }
 
@@ -495,5 +531,98 @@ impl LibraryRobot<'_> {
 
     pub fn notices(&self) -> Vec<String> {
         self.inspect(|library| library.notices().to_vec())
+    }
+
+    /// Opens the catalog of the only server and waits for its root feed.
+    pub fn browse(&self) -> &Self {
+        let server = self.server().id;
+        self.send(LibraryInput::OpenServer(server)).await_feed()
+    }
+
+    /// Waits until the feed on top has arrived or failed.
+    pub fn await_feed(&self) -> &Self {
+        wait_until("the feed on top is no longer loading", || {
+            self.inspect(|library| {
+                let top = library
+                    .browsing()
+                    .and_then(|browsing| browsing.pages().last());
+                top.is_some_and(|page| *page.state() != FeedState::Loading)
+            })
+        });
+        self
+    }
+
+    /// Opens the entry called `title` of the feed on top.
+    pub fn open(&self, title: &str) -> &Self {
+        let entry = self.inspect(|library| {
+            let browsing = library.browsing().expect("a catalog is open");
+            let page = browsing.pages().last().expect("a feed is open");
+            let entries = page.entries();
+            let found = entries.iter().find(|(_, entry)| entry.title() == title);
+            found.unwrap_or_else(|| panic!("no entry called {title}")).0
+        });
+        self.send(LibraryInput::OpenEntry(entry))
+    }
+
+    /// The titles of the feeds opened, the root first.
+    pub fn feed_titles(&self) -> Vec<String> {
+        self.inspect(|library| {
+            let pages = library
+                .browsing()
+                .map_or(&[][..], |browsing| browsing.pages());
+            pages.iter().map(|page| page.title().to_owned()).collect()
+        })
+    }
+
+    /// The titles of the entries of the feed on top, in the order shown.
+    pub fn entry_titles(&self) -> Vec<String> {
+        self.inspect(|library| {
+            let browsing = library.browsing().expect("a catalog is open");
+            let page = browsing.pages().last().expect("a feed is open");
+            let entries = page.entries();
+            entries
+                .iter()
+                .map(|(_, entry)| entry.title().to_owned())
+                .collect()
+        })
+    }
+
+    /// Why the feed on top could not be loaded.
+    pub fn feed_failure(&self) -> Option<String> {
+        self.inspect(|library| {
+            let top = library
+                .browsing()
+                .and_then(|browsing| browsing.pages().last());
+            match top.map(|page| page.state()) {
+                Some(FeedState::Failed(reason)) => Some(reason.clone()),
+                _ => None,
+            }
+        })
+    }
+
+    pub fn assert_layout(&self, layout: Layout) -> &Self {
+        assert_eq!(
+            self.inspect(LibraryWindow::layout),
+            layout,
+            "catalog layout"
+        );
+        self
+    }
+
+    /// Asks for the cover at `url`, as a cell coming into view does, and waits for it.
+    pub fn await_cover(&self, url: &str) -> &Self {
+        self.send(LibraryInput::NeedCover(url.to_owned()));
+        wait_until(&format!("the cover at {url} is loaded"), || {
+            self.inspect(|library| library.has_cover(url))
+        });
+        self
+    }
+
+    /// Waits until `count` messages have been shown to the user and returns them.
+    pub fn await_notices(&self, count: usize) -> Vec<String> {
+        wait_until(&format!("{count} notices are shown"), || {
+            self.notices().len() >= count
+        });
+        self.notices()
     }
 }

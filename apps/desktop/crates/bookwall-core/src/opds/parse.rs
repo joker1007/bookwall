@@ -82,6 +82,7 @@ fn feed_link(feed: &mut Feed, link: &Link) {
     };
     match link.rel.as_deref() {
         Some("self") => feed.links.this = Some(href),
+        Some("next") => feed.links.next = Some(href),
         Some(FACET_REL) => feed.facets.push(Facet {
             href,
             title: link.title.clone(),

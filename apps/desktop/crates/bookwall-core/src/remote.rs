@@ -1,6 +1,7 @@
 //! Talking to an OPDS server over HTTP.
 
 use std::fmt;
+use std::io::{self, Write};
 use std::time::Duration;
 
 use reqwest::blocking::{Client, ClientBuilder, RequestBuilder, Response};
@@ -30,6 +31,8 @@ pub enum RemoteError {
     Transport(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("the server did not send an OPDS feed")]
     Feed(#[from] ParseFeedError),
+    #[error("cannot store what was downloaded")]
+    Store(#[from] io::Error),
 }
 
 impl From<reqwest::Error> for RemoteError {
@@ -132,6 +135,27 @@ impl Remote {
         Ok(self.send(self.get(url))?.bytes()?.into())
     }
 
+    /// Writes the resource at `url` to `into` as it arrives, such as a book
+    /// file too large to hold in memory.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the request fails or `into` cannot be written.
+    pub fn download(&self, url: &Url, into: &mut dyn Write) -> Result<(), RemoteError> {
+        let mut response = self.send(self.get(url))?;
+        // The transfer fails as a whole when the writer does.
+        let mut writer = Tracked {
+            inner: into,
+            failure: None,
+        };
+        match response.copy_to(&mut writer) {
+            Ok(_) => Ok(()),
+            Err(error) => Err(writer
+                .failure
+                .map_or_else(|| error.into(), RemoteError::Store)),
+        }
+    }
+
     fn get(&self, url: &Url) -> RequestBuilder {
         if url.origin() != self.origin {
             return self.public.get(url.clone());
@@ -153,6 +177,24 @@ impl Remote {
             StatusCode::UNAUTHORIZED => Err(RemoteError::Unauthorized),
             status => Err(RemoteError::Status(status.as_u16())),
         }
+    }
+}
+
+/// Remembers why writing failed, which the HTTP client reports only as a failed transfer.
+struct Tracked<'a> {
+    inner: &'a mut dyn Write,
+    failure: Option<io::Error>,
+}
+
+impl Write for Tracked<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.inner.write(buffer).inspect_err(|error| {
+            self.failure = Some(io::Error::new(error.kind(), error.to_string()));
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
     }
 }
 

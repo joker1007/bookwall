@@ -17,6 +17,7 @@ oo7 = { version = "0.7", optional = true }
 relm4.workspace = true
 tokio = { version = "1", features = ["rt"], optional = true }
 tracing.workspace = true
+url.workspace = true
 tracing-subscriber.workspace = true
 webkit6 = { version = "0.6", optional = true }
 

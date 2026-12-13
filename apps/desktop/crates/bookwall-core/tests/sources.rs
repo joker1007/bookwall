@@ -4,7 +4,8 @@ use std::fs::{self, File};
 use std::io::{Cursor, Write};
 use std::path::Path;
 
-use bookwall_core::local::{LocalBook, LocalTarget};
+use bookwall_core::book::OpenBook;
+use bookwall_core::local::LocalTarget;
 use bookwall_core::pdf::PdfError;
 use bookwall_core::source::{OpenError, PageError, PageSource};
 use image::{ImageFormat, Rgb, RgbImage};
@@ -34,8 +35,8 @@ fn write_zip(path: &Path, entries: &[(&str, Vec<u8>)], method: CompressionMethod
 
 fn open_pages(path: &Path) -> (std::sync::Arc<dyn PageSource>, Option<usize>) {
     let target = LocalTarget::resolve(path).expect("fixture resolves");
-    match LocalBook::open(&target, None).expect("fixture opens") {
-        LocalBook::Pages {
+    match OpenBook::open_local(&target, None).expect("fixture opens") {
+        OpenBook::Pages {
             source, start_page, ..
         } => (source, start_page),
         other => panic!("expected pages, got {other:?}"),
@@ -157,8 +158,9 @@ fn books_without_images_cannot_be_opened() {
     let empty_dir = dir.path().join("empty");
     fs::create_dir(&empty_dir).expect("fixture dir");
 
-    let open =
-        |path: &Path| LocalBook::open(&LocalTarget::resolve(path).expect("fixture resolves"), None);
+    let open = |path: &Path| {
+        OpenBook::open_local(&LocalTarget::resolve(path).expect("fixture resolves"), None)
+    };
     assert!(matches!(open(&empty_zip), Err(OpenError::Empty(_))));
     assert!(matches!(open(&not_zip), Err(OpenError::Archive { .. })));
     assert!(matches!(open(&empty_dir), Err(OpenError::Empty(_))));

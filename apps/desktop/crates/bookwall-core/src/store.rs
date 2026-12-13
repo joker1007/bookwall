@@ -58,6 +58,12 @@ impl BookKey {
         Self(format!("local:{}", path.display()))
     }
 
+    /// The key of a book on a server, by the id the server's catalog gives it.
+    #[must_use]
+    pub fn remote(server: ServerId, book_id: &str) -> Self {
+        Self(format!("remote:{server}:{book_id}"))
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -403,6 +409,26 @@ impl Store {
     pub fn delete_server(&self, server: ServerId) -> Result<(), StoreError> {
         self.connection
             .execute("DELETE FROM servers WHERE id = ?1", params![server.value()])?;
+        Ok(())
+    }
+
+    /// A preference of the user interface, by a name its owner chooses.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
+    pub fn preference(&self, name: &str) -> Result<Option<String>, StoreError> {
+        self.setting(&format!("ui.{name}"))
+    }
+
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
+    pub fn set_preference(&self, name: &str, value: &str) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?1, ?2)",
+            params![format!("ui.{name}"), value],
+        )?;
         Ok(())
     }
 

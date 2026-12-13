@@ -6,9 +6,11 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use bookwall_core::book::OpenBook;
 use bookwall_core::config::ConfigFile;
 use bookwall_core::dirs::{AppDirs, PlatformDirs};
-use bookwall_core::local::{LocalBook, LocalTarget, ResolveError};
+use bookwall_core::disk_cache::DiskCache;
+use bookwall_core::local::{LocalTarget, ResolveError};
 use bookwall_core::pdf::PdfRenderer;
 use bookwall_core::server::{MemorySecrets, SecretStore};
 use bookwall_core::source::OpenError;
@@ -20,14 +22,17 @@ use relm4::{Component, ComponentController, Controller, RelmApp, adw, gtk};
 
 use crate::cli::Cli;
 use crate::input_settings::InputSettings;
-use crate::library::{LibraryInit, LibraryWindow};
-use crate::reader::{ReaderInit, ReaderWindow};
+use crate::library::{LibraryInit, LibraryOutput, LibraryWindow};
+use crate::reader::{BookOrigin, ReaderInit, ReaderWindow, RemoteOpen};
 use crate::secrets::platform_secrets;
 
 pub const APP_ID: &str = "net.joker1007.bookwall.Viewer";
 
 const DATABASE_FILE: &str = "bookwall.db";
 const CONFIG_FILE: &str = "config.toml";
+const REMOTE_CACHE_DIR: &str = "remote";
+/// Disk space for pages, covers and books fetched from servers, in bytes.
+const REMOTE_CACHE_CAPACITY: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Keyboard shortcuts of the application and window actions.
 const DEFAULT_ACCELS: [(&str, &[&str]); 28] = [
@@ -97,7 +102,15 @@ pub fn run() -> glib::ExitCode {
             Arc::new(MemorySecrets::new())
         }
     };
-    let app = App::new(&gtk_app, Presentation::Visible, store, input, secrets);
+    let cache = open_cache(dirs.as_ref());
+    let app = App::new(
+        &gtk_app,
+        Presentation::Visible,
+        store,
+        input,
+        secrets,
+        cache,
+    );
     gtk_app.connect_command_line(move |_, command_line| app.handle_command_line(command_line));
     gtk_app.run()
 }
@@ -117,6 +130,25 @@ fn open_store(dirs: Option<&PlatformDirs>) -> Store {
         tracing::warn!("reading positions will not be kept after this run");
         Store::in_memory().expect("SQLite can always create an in-memory database")
     })
+}
+
+/// Opens the cache of what is fetched from servers, falling back to a
+/// temporary directory when the cache directory is unusable.
+fn open_cache(dirs: Option<&PlatformDirs>) -> Arc<DiskCache> {
+    let persistent = dirs.and_then(|dirs| {
+        let path = dirs.cache_dir().join(REMOTE_CACHE_DIR);
+        DiskCache::open(&path, REMOTE_CACHE_CAPACITY)
+            .inspect_err(
+                |error| tracing::warn!(%error, path = %path.display(), "cannot open the cache"),
+            )
+            .ok()
+    });
+    let cache = persistent.unwrap_or_else(|| {
+        let path = std::env::temp_dir().join(format!("bookwall-{}", std::process::id()));
+        DiskCache::open(&path, REMOTE_CACHE_CAPACITY)
+            .expect("the temporary directory can hold a cache")
+    });
+    Arc::new(cache)
 }
 
 #[cfg(feature = "poppler")]
@@ -140,6 +172,7 @@ struct Inner {
     store: Rc<Store>,
     input: Rc<InputSettings>,
     secrets: Arc<dyn SecretStore>,
+    cache: Arc<DiskCache>,
     pdf: Option<Box<dyn PdfRenderer>>,
     library: RefCell<Option<Controller<LibraryWindow>>>,
     readers: RefCell<Vec<Controller<ReaderWindow>>>,
@@ -162,6 +195,7 @@ impl App {
         store: Store,
         input: InputSettings,
         secrets: Arc<dyn SecretStore>,
+        cache: Arc<DiskCache>,
     ) -> Self {
         // Components look the application up through relm4's global.
         let _: RelmApp<()> = RelmApp::from_app(gtk_app.clone());
@@ -172,6 +206,7 @@ impl App {
                 store: Rc::new(store),
                 input: Rc::new(input),
                 secrets,
+                cache,
                 pdf: pdf_renderer(),
                 library: RefCell::new(None),
                 readers: RefCell::new(Vec::new()),
@@ -224,9 +259,21 @@ impl App {
             let init = LibraryInit {
                 store: Rc::clone(&self.inner.store),
                 secrets: Arc::clone(&self.inner.secrets),
+                cache: Arc::clone(&self.inner.cache),
                 presentation: self.inner.presentation,
             };
-            let controller = LibraryWindow::builder().launch(init).detach();
+            let inner = Rc::downgrade(&self.inner);
+            let controller =
+                LibraryWindow::builder()
+                    .launch(init)
+                    .connect_receiver(move |_, output| {
+                        let Some(inner) = inner.upgrade() else {
+                            return;
+                        };
+                        match output {
+                            LibraryOutput::OpenBook(open) => App { inner }.open_remote(open),
+                        }
+                    });
             let window = controller.widget();
             window.set_application(Some(&self.inner.gtk_app));
             let inner = Rc::downgrade(&self.inner);
@@ -265,27 +312,59 @@ impl App {
         fullscreen: bool,
     ) -> Result<(), OpenFailure> {
         let target = LocalTarget::resolve(path)?;
-        let already_open = self.with_readers(|readers| {
-            readers
-                .iter()
-                .find(|reader| reader.model().target().path == target.path)
-                .map(|reader| reader.widget().clone())
-        });
-        if let Some(window) = already_open {
-            self.present(&window);
+        let origin = BookOrigin::Local(target.clone());
+        if self.raise_reader(&origin) {
             return Ok(());
         }
-
-        let book = LocalBook::open(&target, self.inner.pdf.as_deref())?;
-        let init = ReaderInit {
-            target,
+        let book = OpenBook::open_local(&target, self.inner.pdf.as_deref())?;
+        self.launch_reader(ReaderInit {
+            origin,
             book,
             store: Rc::clone(&self.inner.store),
             input: Rc::clone(&self.inner.input),
             presentation: self.inner.presentation,
             start_page,
+            server_page: None,
             fullscreen,
-        };
+        });
+        Ok(())
+    }
+
+    /// Opens a book of a server's catalog in a reader window, or raises the
+    /// window already reading it.
+    pub fn open_remote(&self, open: RemoteOpen) {
+        let origin = BookOrigin::Remote(open.book);
+        if self.raise_reader(&origin) {
+            return;
+        }
+        self.launch_reader(ReaderInit {
+            origin,
+            book: open.content,
+            store: Rc::clone(&self.inner.store),
+            input: Rc::clone(&self.inner.input),
+            presentation: self.inner.presentation,
+            start_page: None,
+            server_page: open.server_page,
+            fullscreen: false,
+        });
+    }
+
+    /// Raises the window that reads the book of `origin`, if there is one.
+    fn raise_reader(&self, origin: &BookOrigin) -> bool {
+        let key = origin.key();
+        let already_open = self.with_readers(|readers| {
+            readers
+                .iter()
+                .find(|reader| reader.model().origin().key() == key)
+                .map(|reader| reader.widget().clone())
+        });
+        if let Some(window) = &already_open {
+            self.present(window);
+        }
+        already_open.is_some()
+    }
+
+    fn launch_reader(&self, init: ReaderInit) {
         let controller = ReaderWindow::builder().launch(init).detach();
         let window = controller.widget().clone();
         window.set_application(Some(&self.inner.gtk_app));
@@ -302,7 +381,6 @@ impl App {
         });
         self.inner.readers.borrow_mut().push(controller);
         self.present(&window);
-        Ok(())
     }
 
     fn present(&self, window: &adw::ApplicationWindow) {

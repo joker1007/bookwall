@@ -2,35 +2,25 @@
 
 mod target;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use target::{LocalKind, LocalTarget, ResolveError};
 
-use crate::pdf::{PdfError, PdfPageSource, PdfRenderer, TocEntry};
+use crate::book::OpenBook;
+use crate::pdf::{PdfError, PdfPageSource, PdfRenderer};
 use crate::source::{ArchiveSource, ImageDirSource, OpenError, PageSource};
 
-/// A local book opened for reading.
-#[derive(Debug, Clone)]
-pub enum LocalBook {
-    /// A book read page by page: images, or the rendered pages of a PDF.
-    Pages {
-        source: Arc<dyn PageSource>,
-        /// The page of the image the book was opened through, if any.
-        start_page: Option<usize>,
-        toc: Vec<TocEntry>,
-    },
-    Epub(PathBuf),
-}
-
-impl LocalBook {
-    /// Opens the book a path was resolved to. PDF files are opened with
+impl OpenBook {
+    /// Opens the local book a path was resolved to. PDF files are opened with
     /// `pdf`, and cannot be opened without it.
     ///
     /// # Errors
     ///
     /// Fails when a book read page by page cannot be read or holds no pages.
-    pub fn open(target: &LocalTarget, pdf: Option<&dyn PdfRenderer>) -> Result<Self, OpenError> {
+    pub fn open_local(
+        target: &LocalTarget,
+        pdf: Option<&dyn PdfRenderer>,
+    ) -> Result<Self, OpenError> {
         match target.kind {
             LocalKind::ImageDir => {
                 let source = ImageDirSource::open(&target.path, target.start_entry.as_deref())?;

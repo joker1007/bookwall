@@ -1,8 +1,16 @@
 //! Talking to OPDS servers over HTTP and HTTPS.
 
+use std::sync::Arc;
+
+use bookwall_core::catalog::Catalog;
+use bookwall_core::disk_cache::DiskCache;
+use bookwall_core::opds::Book;
 use bookwall_core::remote::{Remote, RemoteError};
+use bookwall_core::server::ServerId;
 use bookwall_core::server::{Auth, CertificatePolicy, ServerProfile};
+use bookwall_core::source::PageSource;
 use bookwall_test_support::{Request, Response, TestServer};
+use tempfile::TempDir;
 use url::Url;
 
 const ROOT_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -155,4 +163,131 @@ fn credentials_and_relaxed_certificates_stay_with_the_server() {
         "redirects to another site are not"
     );
     assert_eq!(plain_elsewhere.requests().len(), 1);
+}
+
+const BOOKS_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:pse="http://vaemendis.net/opds-pse/ns">
+  <title>Recent</title><id>urn:bookwall:recent</id>
+  <link rel="next" href="/opds/recent?page=2"/>
+  <entry><title>Comic</title><id>urn:bookwall:book:1</id>
+    <link rel="http://opds-spec.org/acquisition" href="/opds/books/1/file.cbz" type="application/vnd.comicbook+zip"/>
+    <pse:link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/1/pages/{pageNumber}" pse:count="3"/>
+  </entry>
+</feed>"#;
+
+const MORE_BOOKS_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Recent</title><id>urn:bookwall:recent</id>
+  <entry><title>Novel</title><id>urn:bookwall:book:2</id>
+    <link rel="http://opds-spec.org/acquisition" href="/opds/books/2/file.epub" type="application/epub+zip"/>
+  </entry>
+</feed>"#;
+
+/// A 2x1 PNG.
+fn png() -> Vec<u8> {
+    let mut encoded = Vec::new();
+    image::RgbImage::new(2, 1)
+        .write_to(
+            &mut std::io::Cursor::new(&mut encoded),
+            image::ImageFormat::Png,
+        )
+        .expect("a PNG encodes");
+    encoded
+}
+
+fn library_server() -> TestServer {
+    let page = png();
+    TestServer::http(move |request| match request.target.as_str() {
+        "/opds/recent" => Response::feed(BOOKS_FEED),
+        "/opds/recent?page=2" => Response::feed(MORE_BOOKS_FEED),
+        "/opds/books/1/pages/0" | "/opds/books/1/pages/1" | "/covers/1.png" => {
+            Response::new("image/png", page.clone())
+        }
+        "/opds/books/2/file.epub" => Response::new("application/epub+zip", "an epub"),
+        _ => Response::status(404),
+    })
+}
+
+fn catalog(server: &TestServer, cache: &TempDir) -> Arc<Catalog> {
+    let profile = profile(server, Auth::None, CertificatePolicy::Verify);
+    let remote = Remote::new(&profile, None).expect("a client");
+    let cache = DiskCache::open(cache.path(), 1 << 20).expect("a cache");
+    Arc::new(Catalog::new(ServerId::new(7), remote, Arc::new(cache)))
+}
+
+fn requests_for(server: &TestServer, target: &str) -> usize {
+    let requests = server.requests();
+    requests
+        .iter()
+        .filter(|request| request.target == target)
+        .count()
+}
+
+#[test]
+fn a_split_feed_is_fetched_whole() {
+    let (server, cache) = (library_server(), TempDir::new().expect("tempdir"));
+    let catalog = catalog(&server, &cache);
+    let feed = catalog.feed(&url(&server, "/opds/recent")).expect("served");
+    let titles: Vec<&str> = feed.books().map(|book| book.title.as_str()).collect();
+    assert_eq!(titles, ["Comic", "Novel"]);
+    assert_eq!(feed.links.next, None);
+}
+
+#[test]
+fn pages_and_covers_are_fetched_once_and_then_read_from_disk() {
+    let (server, cache) = (library_server(), TempDir::new().expect("tempdir"));
+    let feed_url = url(&server, "/opds/recent");
+    let pages = {
+        let catalog = catalog(&server, &cache);
+        let feed = catalog.feed(&feed_url).expect("served");
+        let comic: &Book = feed.books().next().expect("a comic");
+        let source = catalog
+            .page_source(&feed_url, comic)
+            .expect("the comic streams");
+        assert_eq!(source.page_count(), 3);
+        let page = source.load_page(1).expect("page 1 loads");
+        assert_eq!((page.width, page.height), (2, 1));
+        assert!(source.load_page(1).is_ok());
+        assert!(source.load_page(2).is_err(), "the server has no page 2");
+        assert!(source.load_page(3).is_err(), "page 3 is out of range");
+
+        let cover = url(&server, "/covers/1.png");
+        assert_eq!(catalog.cover(&cover).expect("served"), png());
+        assert_eq!(catalog.cover(&cover).expect("cached"), png());
+        comic.pages.clone().expect("pages")
+    };
+    assert_eq!(requests_for(&server, "/opds/books/1/pages/1"), 1);
+    assert_eq!(requests_for(&server, "/covers/1.png"), 1);
+
+    // The cache outlives the process that filled it.
+    let catalog = catalog(&server, &cache);
+    let source = bookwall_core::source::RemotePageSource::new(
+        Arc::clone(&catalog),
+        feed_url,
+        "urn:bookwall:book:1".to_owned(),
+        pages,
+    );
+    assert!(source.load_page(1).is_ok());
+    assert_eq!(requests_for(&server, "/opds/books/1/pages/1"), 1);
+}
+
+#[test]
+fn a_book_file_is_downloaded_once() {
+    let (server, cache) = (library_server(), TempDir::new().expect("tempdir"));
+    let catalog = catalog(&server, &cache);
+    let feed_url = url(&server, "/opds/recent");
+    let feed = catalog.feed(&feed_url).expect("served");
+    let novel = feed.books().nth(1).expect("a novel");
+
+    let path = catalog.book_file(&feed_url, novel).expect("downloaded");
+    assert_eq!(std::fs::read(&path).expect("readable"), b"an epub");
+    assert_eq!(catalog.book_file(&feed_url, novel).expect("kept"), path);
+    assert_eq!(requests_for(&server, "/opds/books/2/file.epub"), 1);
+
+    let comic = feed.books().next().expect("a comic");
+    assert!(
+        catalog.book_file(&feed_url, comic).is_err(),
+        "the server has no such file"
+    );
+    assert_eq!(catalog.cache().size(), 7, "a failed download keeps nothing");
 }

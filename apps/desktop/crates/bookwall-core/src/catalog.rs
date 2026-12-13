@@ -1,0 +1,248 @@
+//! Browsing the catalog of a server.
+
+use std::cmp::Ordering;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use url::Url;
+
+use crate::disk_cache::{CacheKey, DiskCache};
+use crate::natural_order;
+use crate::opds::{Book, Entry, Feed};
+use crate::remote::{Remote, RemoteError};
+use crate::server::ServerId;
+use crate::source::RemotePageSource;
+
+/// How many feeds a split feed is followed through.
+const MAX_FEED_PARTS: usize = 50;
+
+/// A server being browsed: its connection and what is kept of it on disk.
+#[derive(Debug)]
+pub struct Catalog {
+    server: ServerId,
+    remote: Remote,
+    cache: Arc<DiskCache>,
+}
+
+impl Catalog {
+    #[must_use]
+    pub fn new(server: ServerId, remote: Remote, cache: Arc<DiskCache>) -> Self {
+        Self {
+            server,
+            remote,
+            cache,
+        }
+    }
+
+    #[must_use]
+    pub fn server(&self) -> ServerId {
+        self.server
+    }
+
+    #[must_use]
+    pub fn remote(&self) -> &Remote {
+        &self.remote
+    }
+
+    #[must_use]
+    pub fn cache(&self) -> &DiskCache {
+        &self.cache
+    }
+
+    /// Fetches the feed at `url`, whole: the feeds that continue it are
+    /// appended, with their links made relative to `url`'s site as written.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the first feed cannot be fetched. A continuation that fails
+    /// ends the feed where it is.
+    pub fn feed(&self, url: &Url) -> Result<Feed, RemoteError> {
+        let mut feed = self.remote.feed(url)?;
+        let mut part_url = url.clone();
+        for _ in 1..MAX_FEED_PARTS {
+            let Some(next) = feed.links.next.take() else {
+                break;
+            };
+            let Ok(next_url) = part_url.join(&next) else {
+                break;
+            };
+            match self.remote.feed(&next_url) {
+                Ok(part) => {
+                    feed.entries.extend(part.entries);
+                    feed.links.next = part.links.next;
+                    part_url = next_url;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, url = %next_url, "cannot fetch the rest of a feed");
+                    break;
+                }
+            }
+        }
+        Ok(feed)
+    }
+
+    /// The encoded cover image at `url`, from the disk cache when it is kept there.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the image cannot be fetched.
+    pub fn cover(&self, url: &Url) -> Result<Vec<u8>, RemoteError> {
+        let key = CacheKey::cover(self.server, url.as_str());
+        if let Some(bytes) = self.cache.get(&key) {
+            return Ok(bytes);
+        }
+        let bytes = self.remote.bytes(url)?;
+        if let Err(error) = self.cache.put(&key, &bytes) {
+            tracing::warn!(%error, "cannot cache a cover");
+        }
+        Ok(bytes)
+    }
+
+    /// The pages of `book`, which the feed at `feed` listed, when the server streams them.
+    #[must_use]
+    pub fn page_source(self: &Arc<Self>, feed: &Url, book: &Book) -> Option<RemotePageSource> {
+        let pages = book.pages.clone()?;
+        Some(RemotePageSource::new(
+            Arc::clone(self),
+            feed.clone(),
+            book.id.clone(),
+            pages,
+        ))
+    }
+
+    /// Downloads the file of `book`, which the feed at `feed` listed, into the
+    /// disk cache, unless it is kept there already.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the book has no file to download or the download fails.
+    pub fn book_file(&self, feed: &Url, book: &Book) -> Result<PathBuf, BookFileError> {
+        let acquisition = book.acquisition.as_ref().ok_or(BookFileError::NoFile)?;
+        let extension = if book.is_epub() { "epub" } else { "bin" };
+        let key = CacheKey::file(self.server, &book.id, extension);
+        if let Some(path) = self.cache.path(&key) {
+            return Ok(path);
+        }
+        let url = feed
+            .join(&acquisition.href)
+            .map_err(|_| BookFileError::NoFile)?;
+        let path = self
+            .cache
+            .put_with(&key, |file| self.remote.download(&url, file))?;
+        Ok(path)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BookFileError {
+    #[error("the catalog offers no file for the book")]
+    NoFile,
+    #[error("cannot download the book")]
+    Download(#[from] RemoteError),
+}
+
+/// The order a feed's books are shown in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortOrder {
+    /// As the server lists them.
+    #[default]
+    Catalog,
+    Title,
+    Author,
+    /// By when they were added to the library, newest first.
+    Newest,
+}
+
+impl SortOrder {
+    pub const ALL: [Self; 4] = [Self::Catalog, Self::Title, Self::Author, Self::Newest];
+}
+
+/// The positions of `feed`'s entries in the order to show them: links to
+/// other feeds first, as listed, then the books in `order`.
+#[must_use]
+pub fn arrange(feed: &Feed, order: SortOrder) -> Vec<usize> {
+    let (mut books, mut arranged): (Vec<usize>, Vec<usize>) =
+        (0..feed.entries.len()).partition(|&index| matches!(feed.entries[index], Entry::Book(_)));
+    let book = |index: usize| match &feed.entries[index] {
+        Entry::Book(book) => book,
+        Entry::Navigation(_) => unreachable!("only books were kept"),
+    };
+    let by_title = |a: &Book, b: &Book| natural_order::compare(&a.title, &b.title);
+    // The sort is stable, so books that compare equal stay as the server lists them.
+    match order {
+        SortOrder::Catalog => {}
+        SortOrder::Title => books.sort_by(|&a, &b| by_title(book(a), book(b))),
+        SortOrder::Author => books.sort_by(|&a, &b| {
+            let (a, b) = (book(a), book(b));
+            let authors = match (a.authors.first(), b.authors.first()) {
+                (Some(a), Some(b)) => natural_order::compare(a, b),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            };
+            authors.then_with(|| by_title(a, b))
+        }),
+        // ISO 8601 timestamps of one server compare as text.
+        SortOrder::Newest => books.sort_by(|&a, &b| book(b).added.cmp(&book(a).added)),
+    }
+    arranged.extend(books);
+    arranged
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::opds::{Navigation, PageStream};
+
+    use super::*;
+
+    fn book(title: &str, author: Option<&str>, added: &str) -> Entry {
+        Entry::Book(Book {
+            title: title.to_owned(),
+            authors: author.into_iter().map(str::to_owned).collect(),
+            added: Some(added.to_owned()),
+            pages: Some(PageStream::new("/p/{pageNumber}".to_owned(), 1)),
+            ..Book::default()
+        })
+    }
+
+    fn titles(feed: &Feed, order: SortOrder) -> Vec<&str> {
+        let arranged = arrange(feed, order);
+        arranged
+            .iter()
+            .map(|&index| feed.entries[index].title())
+            .collect()
+    }
+
+    #[test]
+    fn books_are_sorted_after_the_links_to_other_feeds() {
+        let feed = Feed {
+            entries: vec![
+                book("Vol 10", Some("Baker"), "2026-01-03T00:00:00Z"),
+                Entry::Navigation(Navigation {
+                    title: "Series".to_owned(),
+                    ..Navigation::default()
+                }),
+                book("Vol 2", None, "2026-01-05T00:00:00Z"),
+                book("Vol 1", Some("Adams"), "2026-01-01T00:00:00Z"),
+                book("Another", Some("Baker"), "2026-01-04T00:00:00Z"),
+            ],
+            ..Feed::default()
+        };
+        assert_eq!(
+            titles(&feed, SortOrder::Catalog),
+            ["Series", "Vol 10", "Vol 2", "Vol 1", "Another"]
+        );
+        assert_eq!(
+            titles(&feed, SortOrder::Title),
+            ["Series", "Another", "Vol 1", "Vol 2", "Vol 10"]
+        );
+        assert_eq!(
+            titles(&feed, SortOrder::Author),
+            ["Series", "Vol 1", "Another", "Vol 10", "Vol 2"]
+        );
+        assert_eq!(
+            titles(&feed, SortOrder::Newest),
+            ["Series", "Vol 2", "Another", "Vol 10", "Vol 1"]
+        );
+    }
+}
