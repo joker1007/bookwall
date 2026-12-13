@@ -586,6 +586,23 @@ impl LibraryRobot<'_> {
         self.inspect(LibraryWindow::auto_connect)
     }
 
+    /// How the disk cache's use is shown in the header bars.
+    pub fn cache_usage(&self) -> String {
+        self.inspect(LibraryWindow::cache_usage)
+    }
+
+    pub fn is_book_cached(&self, id: &str) -> bool {
+        self.inspect(|library| library.is_book_cached(id))
+    }
+
+    /// Waits until the book with `id` is shown as kept in the cache.
+    pub fn await_book_cached(&self, id: &str) -> &Self {
+        wait_until(&format!("{id} is shown as cached"), || {
+            self.is_book_cached(id)
+        });
+        self
+    }
+
     /// Opens the catalog of the only server and waits for its root feed.
     pub fn browse(&self) -> &Self {
         let server = self.server().id;

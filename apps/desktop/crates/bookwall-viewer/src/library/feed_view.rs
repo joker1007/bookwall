@@ -1,7 +1,7 @@
 //! The widgets that show one feed of a catalog.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use bookwall_core::catalog::SortOrder;
@@ -31,6 +31,8 @@ struct Card {
     details: Vec<String>,
     /// The URL of the cover.
     cover: Option<String>,
+    /// The id of the book, for a book.
+    book: Option<String>,
     /// The icon shown while there is no cover.
     icon: &'static str,
     /// Pages read and pages in all, when the server knows.
@@ -70,6 +72,7 @@ fn cards(page: &FeedPage) -> Vec<Card> {
             cover: resolve(&navigation.cover.thumbnail)
                 .or_else(|| resolve(&navigation.cover.image)),
             icon: "folder-symbolic",
+            book: None,
             progress: None,
             actions: BookActions::default(),
         },
@@ -89,6 +92,7 @@ fn cards(page: &FeedPage) -> Vec<Card> {
                 details,
                 cover: resolve(&book.cover.thumbnail).or_else(|| resolve(&book.cover.image)),
                 icon: "x-office-document-symbolic",
+                book: Some(book.id.clone()),
                 progress: pages.and_then(|pages| Some((pages.last_read? + 1, pages.page_count))),
                 // The server knows its books by the numbers in their ids.
                 actions: match book.numeric_id() {
@@ -99,6 +103,14 @@ fn cards(page: &FeedPage) -> Vec<Card> {
         }
     };
     entries.into_iter().map(card).collect()
+}
+
+/// The label in a header bar that tells how much the disk cache holds.
+pub(super) fn cache_usage_label() -> gtk::Label {
+    gtk::Label::builder()
+        .css_classes(["dim-label", "caption"])
+        .tooltip_text("サーバーから取得したページ、表紙、書籍のキャッシュ")
+        .build()
 }
 
 fn sort_label(order: SortOrder) -> &'static str {
@@ -122,16 +134,20 @@ pub(super) struct FeedView {
     sort: gtk::DropDown,
     facets: gtk::MenuButton,
     facet_rows: gtk::ListBox,
+    cache_usage: gtk::Label,
     /// What is on screen, to rebuild only what changed.
     shown: Option<(u64, Layout)>,
     /// The cells that show each cover.
     cover_cells: HashMap<String, Vec<u32>>,
+    /// The cell that shows each book.
+    book_cells: HashMap<String, u32>,
 }
 
 impl FeedView {
     pub(super) fn new(
         page: &FeedPage,
         covers: &Rc<RefCell<Covers>>,
+        cached: &Rc<RefCell<HashSet<String>>>,
         sender: &ComponentSender<LibraryWindow>,
     ) -> Self {
         let cells = gio::ListStore::new::<glib::BoxedAnyObject>();
@@ -242,7 +258,9 @@ impl FeedView {
             move |_| sender.input(LibraryInput::ReloadFeed)
         });
 
+        let cache_usage = cache_usage_label();
         let header = adw::HeaderBar::new();
+        header.pack_start(&cache_usage);
         header.pack_end(&facets);
         header.pack_end(&layout);
         header.pack_end(&sort);
@@ -258,14 +276,20 @@ impl FeedView {
             failure,
             grid,
             cells,
-            grid_cells: cell_factory(Layout::Grid, covers, sender),
-            list_cells: cell_factory(Layout::List, covers, sender),
+            grid_cells: cell_factory(Layout::Grid, covers, cached, sender),
+            list_cells: cell_factory(Layout::List, covers, cached, sender),
             sort,
             facets,
             facet_rows,
+            cache_usage,
             shown: None,
             cover_cells: HashMap::new(),
+            book_cells: HashMap::new(),
         }
+    }
+
+    pub(super) fn show_cache_usage(&self, usage: &str) {
+        self.cache_usage.set_label(usage);
     }
 
     pub(super) fn sync(&mut self, page: &FeedPage, layout: Layout) {
@@ -295,10 +319,14 @@ impl FeedView {
         self.sort.set_selected(position.unwrap_or(0) as u32);
         let cards = cards(page);
         self.cover_cells.clear();
+        self.book_cells.clear();
         for (position, card) in cards.iter().enumerate() {
             if let Some(cover) = &card.cover {
                 let cells = self.cover_cells.entry(cover.clone()).or_default();
                 cells.push(position as u32);
+            }
+            if let Some(book) = &card.book {
+                self.book_cells.insert(book.clone(), position as u32);
             }
         }
         let visible = match page.state() {
@@ -392,21 +420,35 @@ impl FeedView {
     /// Redraws the cells that show the cover at `url`, which has arrived.
     pub(super) fn cover_loaded(&self, url: &str) {
         for &position in self.cover_cells.get(url).into_iter().flatten() {
-            let cell = self.cells.item(position);
-            let Some(cell) = cell.and_downcast::<glib::BoxedAnyObject>() else {
-                continue;
-            };
-            // A cell is bound again only when its item is another object.
-            let card = Rc::clone(&cell.borrow::<Rc<Card>>());
-            let renewed = glib::BoxedAnyObject::new(card);
-            self.cells.splice(position, 1, &[renewed]);
+            self.redraw(position);
         }
+    }
+
+    /// Redraws the cells of `books`, whose files came into the cache or left it.
+    pub(super) fn cache_changed<'a>(&self, books: impl IntoIterator<Item = &'a String>) {
+        for book in books {
+            if let Some(&position) = self.book_cells.get(book) {
+                self.redraw(position);
+            }
+        }
+    }
+
+    fn redraw(&self, position: u32) {
+        let cell = self.cells.item(position);
+        let Some(cell) = cell.and_downcast::<glib::BoxedAnyObject>() else {
+            return;
+        };
+        // A cell is bound again only when its item is another object.
+        let card = Rc::clone(&cell.borrow::<Rc<Card>>());
+        let renewed = glib::BoxedAnyObject::new(card);
+        self.cells.splice(position, 1, &[renewed]);
     }
 }
 
 fn cell_factory(
     layout: Layout,
     covers: &Rc<RefCell<Covers>>,
+    cached: &Rc<RefCell<HashSet<String>>>,
     sender: &ComponentSender<LibraryWindow>,
 ) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
@@ -439,7 +481,7 @@ fn cell_factory(
         }
     });
     factory.connect_bind({
-        let (covers, sender) = (Rc::clone(covers), sender.clone());
+        let (covers, cached, sender) = (Rc::clone(covers), Rc::clone(cached), sender.clone());
         move |_, item| {
             let item = item
                 .downcast_ref::<gtk::ListItem>()
@@ -451,7 +493,11 @@ fn cell_factory(
                 return;
             };
             let card = card.borrow::<Rc<Card>>();
-            cell.show(&card);
+            let kept = card
+                .book
+                .as_ref()
+                .is_some_and(|book| cached.borrow().contains(book));
+            cell.show(&card, kept);
             let Some(url) = &card.cover else {
                 return;
             };
@@ -533,6 +579,8 @@ struct Cell {
     cover: gtk::Picture,
     /// Stands in for the cover while there is none.
     placeholder: gtk::Image,
+    /// Marks a book whose file is kept in the cache.
+    kept: gtk::Box,
     title: gtk::Label,
     progress: gtk::ProgressBar,
     /// Only in the list layout.
@@ -570,6 +618,32 @@ impl Cell {
             .build();
         frame.append(&cover);
         frame.append(&placeholder);
+        let kept = gtk::Box::builder()
+            .tooltip_text("ダウンロード済み")
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .margin_top(4)
+            .margin_end(4)
+            .css_classes(["osd", "circular"])
+            .visible(false)
+            .build();
+        kept.append(
+            &gtk::Image::builder()
+                .icon_name("object-select-symbolic")
+                .pixel_size(14)
+                .css_classes(["accent"])
+                .margin_top(4)
+                .margin_bottom(4)
+                .margin_start(4)
+                .margin_end(4)
+                .build(),
+        );
+        let framed = gtk::Overlay::builder()
+            .child(&frame)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build();
+        framed.add_overlay(&kept);
         let progress = gtk::ProgressBar::new();
         let title = gtk::Label::builder()
             .wrap(true)
@@ -589,13 +663,14 @@ impl Cell {
                     .margin_start(8)
                     .margin_end(8)
                     .build();
-                root.append(&frame);
+                root.append(&framed);
                 root.append(&progress);
                 root.append(&title);
                 Self {
                     root,
                     cover,
                     placeholder,
+                    kept,
                     title,
                     progress,
                     details: None,
@@ -629,12 +704,13 @@ impl Cell {
                     .margin_start(12)
                     .margin_end(12)
                     .build();
-                root.append(&frame);
+                root.append(&framed);
                 root.append(&text);
                 Self {
                     root,
                     cover,
                     placeholder,
+                    kept,
                     title,
                     progress,
                     details: Some(details),
@@ -646,10 +722,13 @@ impl Cell {
     /// Finds the widgets of a cell made by [`Self::new`] from its root.
     fn of(root: &gtk::Widget, layout: Layout) -> Option<Self> {
         let root = root.clone().downcast::<gtk::Box>().ok()?;
-        let frame = root.first_child()?;
+        let framed = root.first_child()?;
+        let frame = framed.first_child()?;
+        let kept = frame.next_sibling()?.downcast().ok()?;
         let cover = frame.first_child()?;
         let placeholder = cover.next_sibling()?.downcast().ok()?;
         let cover = cover.downcast().ok()?;
+        let frame = framed;
         match layout {
             Layout::Grid => {
                 let progress = frame.next_sibling()?;
@@ -658,6 +737,7 @@ impl Cell {
                     root,
                     cover,
                     placeholder,
+                    kept,
                     title,
                     progress: progress.downcast().ok()?,
                     details: None,
@@ -671,6 +751,7 @@ impl Cell {
                     root,
                     cover,
                     placeholder,
+                    kept,
                     title: title.downcast().ok()?,
                     progress,
                     details: Some(details.downcast().ok()?),
@@ -679,7 +760,8 @@ impl Cell {
         }
     }
 
-    fn show(&self, card: &Card) {
+    fn show(&self, card: &Card, kept: bool) {
+        self.kept.set_visible(kept);
         self.title.set_label(&card.title);
         self.title.set_tooltip_text(Some(&card.title));
         self.cover.set_paintable(gtk::gdk::Paintable::NONE);

@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -23,10 +24,10 @@ use crate::reader::{RemoteBook, RemoteOpen};
 
 use super::catalog::{
     Browsing, Collection, CollectionPicker, Covers, FeedPage, FeedState, Layout, PickerState,
-    fetch_collections, fetch_cover, fetch_feed,
+    describe_cache_usage, fetch_collections, fetch_cover, fetch_feed,
 };
 use super::collection_dialog::CollectionDialog;
-use super::feed_view::FeedView;
+use super::feed_view::{FeedView, cache_usage_label};
 use super::server_dialog::ServerDialog;
 use super::servers::{Connection, ServerForm, describe_invalid, describe_remote, probe};
 
@@ -87,6 +88,8 @@ pub enum LibraryInput {
     /// Add the book being picked for to a collection, by its position in the list.
     AddToCollection(usize),
     ClosePicker,
+    /// See again how much the disk cache holds.
+    MeasureCache,
 }
 
 /// What the library asks the application to do.
@@ -176,11 +179,15 @@ pub struct LibraryWindow {
     browsing: Option<Browsing>,
     layout: Layout,
     covers: Rc<RefCell<Covers>>,
+    /// The ids of the books being browsed whose files are kept in the cache.
+    cached: Rc<RefCell<HashSet<String>>>,
     /// The id of the feed page opened last.
     last_page: u64,
     picker: Option<CollectionPicker>,
     /// The server whose catalog opens when the library starts.
     auto_connect: Option<ServerId>,
+    /// The bytes the disk cache held when last measured.
+    cache_used: u64,
 }
 
 impl fmt::Debug for LibraryWindow {
@@ -224,6 +231,18 @@ impl LibraryWindow {
     #[must_use]
     pub fn auto_connect(&self) -> Option<ServerId> {
         self.auto_connect
+    }
+
+    /// Whether the file of the book with `id`, among those browsed, is kept in the cache.
+    #[must_use]
+    pub fn is_book_cached(&self, id: &str) -> bool {
+        self.cached.borrow().contains(id)
+    }
+
+    /// How the disk cache's use is shown in the header bars.
+    #[must_use]
+    pub fn cache_usage(&self) -> String {
+        describe_cache_usage(self.cache_used, self.cache.capacity())
     }
 
     /// Whether the cover at `url` has been fetched and decoded.
@@ -403,6 +422,7 @@ pub struct LibraryWidgets {
     feed_views: Vec<FeedView>,
     /// How many of the model's notices have been shown.
     shown_notices: usize,
+    cache_usage: gtk::Label,
 }
 
 impl fmt::Debug for LibraryWidgets {
@@ -412,6 +432,8 @@ impl fmt::Debug for LibraryWidgets {
 }
 
 const LAYOUT_PREFERENCE: &str = "catalog.layout";
+/// How often the header bars catch up with what the disk cache holds.
+const CACHE_MEASURE_SECONDS: u32 = 2;
 const EMPTY_PAGE: &str = "empty";
 const SERVERS_PAGE: &str = "servers";
 
@@ -456,10 +478,13 @@ impl Component for LibraryWindow {
             browsing: None,
             layout,
             covers: Rc::default(),
+            cached: Rc::default(),
             last_page: 0,
             picker: None,
             auto_connect,
+            cache_used: 0,
         };
+        model.cache_used = model.cache.size();
         model.reload_servers();
         if let Some(server) = auto_connect {
             model.open_server(server, &sender);
@@ -544,7 +569,9 @@ impl Component for LibraryWindow {
             .build();
         window.add_action_entries([add_action, toggle_layout]);
 
+        let cache_usage = cache_usage_label();
         let header = adw::HeaderBar::new();
+        header.pack_start(&cache_usage);
         let add = gtk::Button::builder()
             .icon_name("list-add-symbolic")
             .tooltip_text("サーバーを追加")
@@ -600,7 +627,15 @@ impl Component for LibraryWindow {
             navigation,
             feed_views: Vec::new(),
             shown_notices: 0,
+            cache_usage,
         };
+        gtk::glib::timeout_add_seconds_local(CACHE_MEASURE_SECONDS, {
+            let input = sender.input_sender().clone();
+            move || match input.send(LibraryInput::MeasureCache) {
+                Ok(()) => gtk::glib::ControlFlow::Continue,
+                Err(_) => gtk::glib::ControlFlow::Break,
+            }
+        });
         model.sync(&mut widgets, &sender);
         ComponentParts { model, widgets }
     }
@@ -651,7 +686,9 @@ impl Component for LibraryWindow {
                 self.add_to_collection(collection, &sender);
             }
             LibraryInput::ClosePicker => self.picker = None,
+            LibraryInput::MeasureCache => {}
         }
+        self.measure_cache(widgets);
         self.fetch_covers(widgets, &sender);
         self.sync(widgets, &sender);
     }
@@ -720,6 +757,7 @@ impl Component for LibraryWindow {
                 }
             }
         }
+        self.measure_cache(widgets);
         self.fetch_covers(widgets, &sender);
         self.sync(widgets, &sender);
     }
@@ -757,13 +795,16 @@ impl LibraryWindow {
             }
         }
         for page in &pages[kept..] {
-            let view = FeedView::new(page, &self.covers, sender);
+            let view = FeedView::new(page, &self.covers, &self.cached, sender);
             view.page.set_tag(Some(&page.id.to_string()));
             widgets.navigation.push(&view.page);
             widgets.feed_views.push(view);
         }
+        let cache_usage = self.cache_usage();
+        widgets.cache_usage.set_label(&cache_usage);
         for (view, page) in widgets.feed_views.iter_mut().zip(pages) {
             view.sync(page, self.layout);
+            view.show_cache_usage(&cache_usage);
         }
 
         for notice in &self.notices[widgets.shown_notices..] {
@@ -1221,6 +1262,37 @@ impl LibraryWindow {
         self.layout = layout;
         if let Err(error) = self.store.set_preference(LAYOUT_PREFERENCE, layout.name()) {
             tracing::warn!(%error, "cannot save the catalog layout");
+        }
+    }
+
+    /// Measures the disk cache again: its size, and which books browsed have
+    /// their files in it. The cells of books that changed are redrawn.
+    fn measure_cache(&mut self, widgets: &LibraryWidgets) {
+        self.cache_used = self.cache.size();
+        let catalog = self
+            .browsing
+            .as_ref()
+            .and_then(|browsing| browsing.catalog.as_ref());
+        let pages = self.browsing.as_ref().map_or(&[][..], Browsing::pages);
+        let cached: HashSet<String> = catalog.map_or_else(HashSet::new, |catalog| {
+            pages
+                .iter()
+                .filter_map(FeedPage::feed)
+                .flat_map(|feed| feed.books())
+                .filter(|book| catalog.keeps_book_file(book))
+                .map(|book| book.id.clone())
+                .collect()
+        });
+        let changed: Vec<String> = cached
+            .symmetric_difference(&self.cached.borrow())
+            .cloned()
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        self.cached.replace(cached);
+        for view in &widgets.feed_views {
+            view.cache_changed(&changed);
         }
     }
 

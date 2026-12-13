@@ -179,6 +179,8 @@ fn an_epub_is_downloaded_and_opened() {
         app.reader(0)
             .assert_remote_book("urn:bookwall:book:2", "A Novel")
             .assert_no_pages();
+        library.await_book_cached("urn:bookwall:book:2");
+        assert!(!library.is_book_cached("urn:bookwall:book:1"));
         assert_eq!(app.reader(0).epub_commands(), []);
 
         library.open("Comic 2");
@@ -198,6 +200,7 @@ fn covers_are_fetched_when_asked_for() {
         library.open("Recent").await_feed();
         let cover = server.url("/covers/1.png");
         library.await_cover(&cover).await_cover(&cover);
+        assert_eq!(library.cache_usage(), "キャッシュ 0 MiB / 64 MiB");
         assert_eq!(requests_for(&server, "/covers/1.png"), 1);
     });
 }

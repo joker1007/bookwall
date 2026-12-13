@@ -155,12 +155,7 @@ impl Catalog {
     /// Fails when the book has no file to download or the download fails.
     pub fn book_file(&self, feed: &Url, book: &Book) -> Result<PathBuf, BookFileError> {
         let acquisition = book.acquisition.as_ref().ok_or(BookFileError::NoFile)?;
-        let extension = if book.is_epub() {
-            "epub"
-        } else {
-            BOOK_FILE_EXTENSION
-        };
-        let key = CacheKey::file(self.server, &book.id, extension);
+        let key = self.file_key(book);
         if let Some(path) = self.cache.path(&key) {
             return Ok(path);
         }
@@ -171,6 +166,21 @@ impl Catalog {
             .cache
             .put_with(&key, |file| self.remote.download(&url, file))?;
         Ok(path)
+    }
+
+    /// Whether the whole file of `book` is kept in the disk cache.
+    #[must_use]
+    pub fn keeps_book_file(&self, book: &Book) -> bool {
+        self.cache.contains(&self.file_key(book))
+    }
+
+    fn file_key(&self, book: &Book) -> CacheKey {
+        let extension = if book.is_epub() {
+            "epub"
+        } else {
+            BOOK_FILE_EXTENSION
+        };
+        CacheKey::file(self.server, &book.id, extension)
     }
 }
 

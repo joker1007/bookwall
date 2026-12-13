@@ -205,6 +205,12 @@ impl DiskCache {
         }
     }
 
+    /// Whether `key` is kept, without counting this as a use.
+    #[must_use]
+    pub fn contains(&self, key: &CacheKey) -> bool {
+        self.index().entries.contains_key(&key.relative_path())
+    }
+
     /// The file that holds `key`, if it is kept. The file can be deleted
     /// when room is needed later.
     #[must_use]

@@ -266,6 +266,27 @@ impl Covers {
     }
 }
 
+const MIB: u64 = 1 << 20;
+const GIB: u64 = 1 << 30;
+
+/// How much of its capacity the disk cache uses, as shown in header bars.
+#[must_use]
+pub fn describe_cache_usage(used: u64, capacity: u64) -> String {
+    format!("キャッシュ {} / {}", byte_size(used), byte_size(capacity))
+}
+
+fn byte_size(bytes: u64) -> String {
+    if bytes < GIB {
+        return format!("{} MiB", bytes / MIB);
+    }
+    let tenths = (bytes * 10 + GIB / 2) / GIB;
+    if tenths.is_multiple_of(10) {
+        format!("{} GiB", tenths / 10)
+    } else {
+        format!("{}.{} GiB", tenths / 10, tenths % 10)
+    }
+}
+
 /// Connects to `server`, reading its secret, unless `catalog` is connected
 /// already; then fetches the feed at `url`.
 pub(super) fn fetch_feed(
@@ -347,5 +368,25 @@ mod tests {
         covers.forget("/covers/unknown");
         assert_eq!(covers.next(oldest).as_deref(), Some("/covers/shared"));
         assert_eq!(covers.next(oldest), None);
+    }
+
+    #[test]
+    fn cache_usage_is_told_in_mib_below_a_gib() {
+        assert_eq!(
+            describe_cache_usage(0, 10 * GIB),
+            "キャッシュ 0 MiB / 10 GiB"
+        );
+        assert_eq!(
+            describe_cache_usage(512 * MIB + 1, 10 * GIB),
+            "キャッシュ 512 MiB / 10 GiB"
+        );
+        assert_eq!(
+            describe_cache_usage(GIB + GIB / 4, 10 * GIB),
+            "キャッシュ 1.3 GiB / 10 GiB"
+        );
+        assert_eq!(
+            describe_cache_usage(3 * GIB, 20 * GIB),
+            "キャッシュ 3 GiB / 20 GiB"
+        );
     }
 }
