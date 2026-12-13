@@ -1,7 +1,7 @@
-//! The popover listing a book's table of contents.
+//! The side pane listing a book's table of contents.
 
 use relm4::gtk::{self, pango, prelude::*};
-use relm4::{ComponentSender, RelmWidgetExt as _};
+use relm4::{ComponentSender, adw};
 
 use super::window::{ReaderInput, ReaderWindow};
 
@@ -21,50 +21,56 @@ pub(super) struct TocRow {
 
 #[derive(Debug)]
 pub(super) struct TocPanel {
-    button: gtk::MenuButton,
+    button: gtk::Button,
+    pane: adw::ToolbarView,
     list: gtk::ListBox,
 }
 
 impl TocPanel {
     /// A panel without entries; its button stays hidden until it has some.
     pub(super) fn new(sender: &ComponentSender<ReaderWindow>) -> Self {
+        // Keys stay with the window, where the shortcuts are.
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .css_classes(["navigation-sidebar"])
-            .build();
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(520)
-            .width_request(360)
-            .child(&list)
-            .build();
-        let popover = gtk::Popover::builder()
-            .halign(gtk::Align::Start)
-            .child(&scroller)
+            .can_focus(false)
             .build();
         list.connect_row_activated({
-            let (sender, popover) = (sender.clone(), popover.downgrade());
+            let sender = sender.clone();
             move |_, row| {
                 if let Ok(index) = usize::try_from(row.index()) {
                     sender.input(ReaderInput::OpenTocEntry(index));
                 }
-                if let Some(popover) = popover.upgrade() {
-                    popover.popdown();
-                }
             }
         });
-        let button = gtk::MenuButton::builder()
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&list)
+            .build();
+        let header = adw::HeaderBar::builder()
+            .title_widget(&adw::WindowTitle::new("目次", ""))
+            .show_start_title_buttons(false)
+            .show_end_title_buttons(false)
+            .build();
+        let pane = adw::ToolbarView::builder().content(&scroller).build();
+        pane.add_top_bar(&header);
+        let button = gtk::Button::builder()
             .icon_name("view-list-symbolic")
-            .popover(&popover)
+            .tooltip_text("目次")
+            .action_name("win.show-toc")
             .visible(false)
             .build();
-        button.set_tooltip("目次");
-        Self { button, list }
+        Self { button, pane, list }
     }
 
-    pub(super) fn button(&self) -> &gtk::MenuButton {
+    pub(super) fn button(&self) -> &gtk::Button {
         &self.button
+    }
+
+    /// The pane to show beside the book.
+    pub(super) fn pane(&self) -> &adw::ToolbarView {
+        &self.pane
     }
 
     pub(super) fn is_empty(&self) -> bool {

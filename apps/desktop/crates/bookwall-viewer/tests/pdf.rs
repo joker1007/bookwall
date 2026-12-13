@@ -52,8 +52,13 @@ fn the_table_of_contents_jumps_to_its_pages() {
                 ("Section 4", 1),
                 ("Chapter 5", 0),
             ])
+            .activate("show-toc")
+            .assert_toc_visible(true)
             .send(ReaderInput::OpenTocEntry(3))
             .assert_page(3, 5)
+            .assert_toc_visible(true)
+            .activate("show-toc")
+            .assert_toc_visible(false)
             .send(ReaderInput::OpenTocEntry(99))
             .assert_page(3, 5);
     });

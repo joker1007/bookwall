@@ -27,6 +27,7 @@ pub(super) fn install_window_actions(
             ReaderInput::ToggleFullscreen
         }),
         action(sender, "toggle-menu", || ReaderInput::ToggleMenu),
+        action(sender, "show-toc", || ReaderInput::ToggleToc),
         action(sender, "escape", || ReaderInput::Escape),
         gio::ActionEntry::builder("close-reader")
             .activate(|window: &adw::ApplicationWindow, _, _| {

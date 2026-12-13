@@ -332,8 +332,8 @@ impl EpubWidgets {
         &self.panel.button
     }
 
-    pub(super) fn toc_button(&self) -> &gtk::MenuButton {
-        self.toc.button()
+    pub(super) fn toc(&self) -> &TocPanel {
+        &self.toc
     }
 
     /// Shows the reader's state. Returns the text for the window's subtitle.

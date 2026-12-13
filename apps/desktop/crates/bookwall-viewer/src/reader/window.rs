@@ -65,6 +65,7 @@ pub struct ReaderWindow {
     /// Whether the header bar and the page slider are shown over the page.
     menu_visible: bool,
     thumbnails_visible: bool,
+    toc_visible: bool,
     /// The page the slider is being dragged to, while its preview is shown.
     scrub: Option<Scrub>,
     scrub_serial: u64,
@@ -145,6 +146,8 @@ pub enum ReaderInput {
     },
     ToggleThumbnails,
     /// An entry of the table of contents was picked, by its position.
+    /// Show or hide the table of contents beside the book.
+    ToggleToc,
     OpenTocEntry(usize),
     /// A page was picked in the thumbnail grid.
     SelectThumbnail(usize),
@@ -171,6 +174,9 @@ pub enum ReaderCommand {
 pub struct ReaderWidgets {
     window: adw::ApplicationWindow,
     toolbar: adw::ToolbarView,
+    split: adw::OverlaySplitView,
+    /// The table of contents of a book that is read page by page.
+    toc: Option<TocPanel>,
     toasts: adw::ToastOverlay,
     /// How many of the model's notices have been shown.
     shown_notices: usize,
@@ -206,6 +212,11 @@ impl ReaderWindow {
     #[must_use]
     pub fn notices(&self) -> &[String] {
         &self.notices
+    }
+
+    #[must_use]
+    pub fn is_toc_visible(&self) -> bool {
+        self.toc_visible
     }
 
     #[must_use]
@@ -306,12 +317,20 @@ impl Component for ReaderWindow {
             .build();
         toolbar.add_top_bar(&header);
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&toolbar));
+        // The table of contents, when the book has one, is shown beside it.
+        let split = adw::OverlaySplitView::builder()
+            .content(&toolbar)
+            .show_sidebar(false)
+            .min_sidebar_width(240.0)
+            .max_sidebar_width(380.0)
+            .build();
+        toasts.set_child(Some(&split));
         window.set_content(Some(&toasts));
         input::install_window_actions(&window, &sender);
 
         let mut toc = Vec::new();
         let (mut epub, mut epub_widgets) = (None, None);
+        let mut toc_panel = None;
         let (pages, thumbnails, page_widgets) = match init.book {
             OpenBook::Pages {
                 source,
@@ -359,7 +378,8 @@ impl Component for ReaderWindow {
                         linked: entry.page.is_some(),
                     }));
                     header.pack_start(panel.button());
-                    popup_action(&window, "show-toc", panel.button());
+                    split.set_sidebar(Some(panel.pane()));
+                    toc_panel = Some(panel);
                 }
                 (
                     Some(Pages::new(source, session, saver)),
@@ -382,9 +402,9 @@ impl Component for ReaderWindow {
                 toolbar.set_content(Some(widgets.content()));
                 toolbar.add_bottom_bar(widgets.bottom_bar());
                 header.pack_end(widgets.settings_button());
-                header.pack_start(widgets.toc_button());
+                header.pack_start(widgets.toc().button());
+                split.set_sidebar(Some(widgets.toc().pane()));
                 popup_action(&window, "show-settings", widgets.settings_button());
-                popup_action(&window, "show-toc", widgets.toc_button());
                 input::install_page_actions(&window, &sender);
                 window.connect_close_request({
                     let saver = reader.position_saver();
@@ -409,6 +429,7 @@ impl Component for ReaderWindow {
             fullscreen: init.fullscreen,
             menu_visible: !init.fullscreen,
             thumbnails_visible: false,
+            toc_visible: false,
             scrub: None,
             scrub_serial: 0,
             input: init.input,
@@ -425,6 +446,8 @@ impl Component for ReaderWindow {
         let mut widgets = ReaderWidgets {
             window,
             toolbar,
+            split,
+            toc: toc_panel,
             toasts,
             shown_notices: 0,
             title,
@@ -440,6 +463,7 @@ impl Component for ReaderWindow {
             ReaderInput::ToggleFullscreen => self.set_fullscreen(!self.fullscreen),
             ReaderInput::FullscreenChanged(fullscreen) => self.set_fullscreen(fullscreen),
             ReaderInput::ToggleMenu => self.menu_visible = !self.menu_visible,
+            ReaderInput::ToggleToc => self.toc_visible = !self.toc_visible,
             ReaderInput::ToggleThumbnails => self.show_thumbnails(!self.thumbnails_visible),
             ReaderInput::AssignClickZone(side, action) => {
                 let mut zones = self.input.click_zones();
@@ -535,6 +559,10 @@ impl Component for ReaderWindow {
         }
         widgets.toolbar.set_reveal_top_bars(self.menu_visible);
         widgets.toolbar.set_reveal_bottom_bars(self.menu_visible);
+        let toc = widgets.toc.as_ref();
+        let toc = toc.or_else(|| widgets.epub.as_ref().map(EpubWidgets::toc));
+        let listed = toc.is_some_and(|toc| !toc.is_empty());
+        widgets.split.set_show_sidebar(self.toc_visible && listed);
 
         if let (Some(epub), Some(epub_widgets)) = (&self.epub, &widgets.epub) {
             let position = epub_widgets.sync(epub, self.input.click_zones());
@@ -708,6 +736,7 @@ impl ReaderWindow {
             | ReaderInput::RequestThumbnail(_)
             | ReaderInput::Escape
             | ReaderInput::ToggleMenu
+            | ReaderInput::ToggleToc
             | ReaderInput::ToggleFullscreen
             | ReaderInput::Notice(_)
             | ReaderInput::FullscreenChanged(_) => Outcome::Unchanged,

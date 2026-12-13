@@ -381,6 +381,12 @@ impl ReaderRobot {
     }
 
     /// Asserts the titles of the table of contents, each with its nesting depth.
+    pub fn assert_toc_visible(&self, visible: bool) -> &Self {
+        let actual = self.inspect(ReaderWindow::is_toc_visible);
+        assert_eq!(actual, visible, "table of contents shown");
+        self
+    }
+
     pub fn assert_toc(&self, entries: &[(&str, usize)]) -> &Self {
         let actual: Vec<(String, usize)> = self.inspect(|reader| {
             let toc = reader.toc().iter();
