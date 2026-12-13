@@ -74,6 +74,32 @@ const DEFAULT_ACCELS: [(&str, &[&str]); 33] = [
     ("win.escape", &["Escape"]),
 ];
 
+/// Dialogs float over their windows with an edge and a shadow, so they stand
+/// out from windows of the same colour.
+const STYLE: &str = "dialog.floating sheet {
+  box-shadow: 0 0 0 2px alpha(@window_fg_color, 0.4), 0 6px 20px 6px alpha(black, 0.8), 0 20px 80px 24px alpha(black, 0.6);
+}";
+
+fn install_style(gtk_app: &adw::Application) {
+    let apply = || {
+        let Some(display) = gtk::gdk::Display::default() else {
+            return;
+        };
+        let provider = gtk::CssProvider::new();
+        provider.load_from_string(STYLE);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    };
+    if gtk::gdk::Display::default().is_some() {
+        apply();
+    } else {
+        gtk_app.connect_startup(move |_| apply());
+    }
+}
+
 /// Whether windows are put on screen. Tests drive hidden windows, which load
 /// no web content: an EPUB reader keeps the commands it would have run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +263,7 @@ impl App {
             }),
         };
         app.install_actions();
+        install_style(gtk_app);
         app
     }
 
