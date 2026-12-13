@@ -80,6 +80,23 @@ fn escape_backs_out_one_state_at_a_time() {
 }
 
 #[test]
+fn a_shortcut_turns_spreads_on_and_off() {
+    let books = comic(3);
+    AppRobot::run(move |app| {
+        app.launch(books.path(), &["comic"]);
+        let spread = |spread_mode| BookSettings {
+            spread_mode,
+            ..BookSettings::default()
+        };
+        app.reader(0)
+            .activate("toggle-spread")
+            .assert_settings(spread(SpreadMode::On))
+            .activate("toggle-spread")
+            .assert_settings(spread(SpreadMode::Off));
+    });
+}
+
+#[test]
 fn shortcuts_step_through_the_settings() {
     let books = comic(3);
     AppRobot::run(move |app| {

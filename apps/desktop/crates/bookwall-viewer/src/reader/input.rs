@@ -69,6 +69,7 @@ pub(super) fn install_page_actions(
         action(sender, "cycle-direction", || {
             ReaderInput::CycleSetting(SettingKind::Direction)
         }),
+        action(sender, "toggle-spread", || ReaderInput::ToggleSpread),
         action(sender, "cycle-spread-mode", || {
             ReaderInput::CycleSetting(SettingKind::SpreadMode)
         }),

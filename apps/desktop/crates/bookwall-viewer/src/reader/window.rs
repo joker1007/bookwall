@@ -126,6 +126,8 @@ pub enum ReaderInput {
     AssignClickZone(Side, ReaderAction),
     /// Step a setting to its next value.
     CycleSetting(SettingKind),
+    /// Turn spreads on, or off when two pages are shown.
+    ToggleSpread,
     /// Shift spread pairing by one page.
     NudgeOffset,
     /// The page area changed size, in logical pixels.
@@ -659,6 +661,16 @@ impl ReaderWindow {
                         };
                     }
                 }
+                session.set_settings(changed);
+                Outcome::Moved
+            }
+            ReaderInput::ToggleSpread => {
+                let mut changed = settings;
+                changed.spread_mode = if session.spread_enabled() {
+                    SpreadMode::Off
+                } else {
+                    SpreadMode::On
+                };
                 session.set_settings(changed);
                 Outcome::Moved
             }
