@@ -35,12 +35,31 @@ struct Card {
     icon: &'static str,
     /// Pages read and pages in all, when the server knows.
     progress: Option<(usize, usize)>,
+    /// What the server lets the user do with the book.
+    actions: BookActions,
+}
+
+#[derive(Clone, Copy, Default)]
+struct BookActions {
+    favorite: bool,
+    collect: bool,
+}
+
+impl BookActions {
+    fn any(self) -> bool {
+        self.favorite || self.collect
+    }
 }
 
 fn cards(page: &FeedPage) -> Vec<Card> {
     let resolve = |href: &Option<String>| {
         let href = href.as_deref()?;
         page.url().join(href).ok().map(String::from)
+    };
+    let links = page.feed().map(|feed| &feed.links);
+    let offered = BookActions {
+        favorite: links.is_some_and(|links| links.favorites.is_some()),
+        collect: links.is_some_and(|links| links.collections.is_some()),
     };
     let entries = page.entries();
     let card = |(index, entry): (usize, &Entry)| match entry {
@@ -52,6 +71,7 @@ fn cards(page: &FeedPage) -> Vec<Card> {
                 .or_else(|| resolve(&navigation.cover.image)),
             icon: "folder-symbolic",
             progress: None,
+            actions: BookActions::default(),
         },
         Entry::Book(book) => {
             let mut details = Vec::new();
@@ -70,6 +90,11 @@ fn cards(page: &FeedPage) -> Vec<Card> {
                 cover: resolve(&book.cover.thumbnail).or_else(|| resolve(&book.cover.image)),
                 icon: "x-office-document-symbolic",
                 progress: pages.and_then(|pages| Some((pages.last_read? + 1, pages.page_count))),
+                // The server knows its books by the numbers in their ids.
+                actions: match book.numeric_id() {
+                    Some(_) => offered,
+                    None => BookActions::default(),
+                },
             }
         }
     };
@@ -359,11 +384,33 @@ fn cell_factory(
     sender: &ComponentSender<LibraryWindow>,
 ) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(move |_, item| {
-        let item = item
-            .downcast_ref::<gtk::ListItem>()
-            .expect("a grid view hands out list items");
-        item.set_child(Some(&Cell::new(layout).root));
+    factory.connect_setup({
+        let sender = sender.clone();
+        move |_, item| {
+            let item = item
+                .downcast_ref::<gtk::ListItem>()
+                .expect("a grid view hands out list items");
+            let cell = Cell::new(layout);
+            let menu = gtk::GestureClick::builder()
+                .button(gtk::gdk::BUTTON_SECONDARY)
+                .build();
+            menu.connect_pressed({
+                let (item, root, sender) = (item.downgrade(), cell.root.clone(), sender.clone());
+                move |gesture, _, x, y| {
+                    let card = item.upgrade().and_then(|item| item.item());
+                    let Some(card) = card.and_downcast::<glib::BoxedAnyObject>() else {
+                        return;
+                    };
+                    let card = card.borrow::<Card>();
+                    if card.actions.any() {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                        show_book_menu(&root, (x, y), &card, &sender);
+                    }
+                }
+            });
+            cell.root.add_controller(menu);
+            item.set_child(Some(&cell.root));
+        }
     });
     factory.connect_bind({
         let (covers, sender) = (Rc::clone(covers), sender.clone());
@@ -390,6 +437,55 @@ fn cell_factory(
         }
     });
     factory
+}
+
+/// Pops up what can be done with the book of `card`, at a point of its cell.
+fn show_book_menu(
+    cell: &gtk::Box,
+    at: (f64, f64),
+    card: &Card,
+    sender: &ComponentSender<LibraryWindow>,
+) {
+    let items = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let popover = gtk::Popover::builder()
+        .child(&items)
+        .has_arrow(false)
+        .halign(gtk::Align::Start)
+        .pointing_to(&gtk::gdk::Rectangle::new(at.0 as i32, at.1 as i32, 1, 1))
+        .build();
+    let offered = [
+        (
+            card.actions.favorite,
+            "お気に入りに追加",
+            LibraryInput::AddFavorite as fn(usize) -> LibraryInput,
+        ),
+        (
+            card.actions.collect,
+            "コレクションに追加…",
+            LibraryInput::PickCollection,
+        ),
+    ];
+    for (_, label, input) in offered.into_iter().filter(|(offered, ..)| *offered) {
+        let item = gtk::Button::builder().css_classes(["flat"]).build();
+        item.set_child(Some(
+            &gtk::Label::builder().label(label).xalign(0.0).build(),
+        ));
+        item.connect_clicked({
+            let (popover, sender, entry) = (popover.clone(), sender.clone(), card.entry);
+            move |_| {
+                popover.popdown();
+                sender.input(input(entry));
+            }
+        });
+        items.append(&item);
+    }
+    popover.set_parent(cell);
+    // The popover lives for one showing; its cell may be reused for another book.
+    popover.connect_closed(|popover| {
+        let popover = popover.clone();
+        glib::idle_add_local_once(move || popover.unparent());
+    });
+    popover.popup();
 }
 
 /// The widgets of one cell.

@@ -10,6 +10,7 @@ use bookwall_core::epub::{
 };
 use bookwall_core::reader::{ClickZoneConfig, ReadingDirection};
 use bookwall_core::store::{BookKey, Store};
+use bookwall_core::sync::{ProgressPusher, furthest_epub};
 use relm4::adw::prelude::*;
 use relm4::{ComponentSender, adw, gtk};
 
@@ -53,6 +54,25 @@ enum Host {
 }
 
 /// The state of an EPUB reader window.
+/// The EPUB to open: what its position is saved under, and its server's side of it.
+#[derive(Debug)]
+pub(super) struct EpubBook {
+    pub(super) key: BookKey,
+    /// Where the server knows the book was left.
+    pub(super) server_position: Option<EpubPosition>,
+    pub(super) sync: Option<ProgressPusher>,
+}
+
+/// What an input did to the reader.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct EpubOutcome {
+    pub(super) toggle_menu: bool,
+    /// The position in the book changed.
+    pub(super) moved: bool,
+    /// The reader was asked to go on after the end of the book.
+    pub(super) past_end: bool,
+}
+
 pub struct EpubReader {
     session: EpubSession,
     host: Host,
@@ -73,7 +93,7 @@ impl EpubReader {
     /// the reader and the widget that shows the book.
     pub(super) fn open(
         path: &Path,
-        key: BookKey,
+        book: EpubBook,
         store: Rc<Store>,
         presentation: Presentation,
         sender: &ComponentSender<ReaderWindow>,
@@ -82,15 +102,21 @@ impl EpubReader {
             tracing::warn!(%error, "cannot read the EPUB settings");
             EpubSettings::default()
         });
+        let EpubBook {
+            key,
+            server_position,
+            sync,
+        } = book;
         let saved = store.epub_position(&key).unwrap_or_else(|error| {
             tracing::warn!(%error, "cannot read the saved EPUB position");
             None
         });
+        let saved = furthest_epub(saved, server_position);
         let (host, content) = host_for(path, settings.theme, presentation, sender);
         let reader = Self {
             session: EpubSession::new(BOOK_URL.to_owned(), settings, saved),
             host,
-            saver: epub_saver(Rc::clone(&store), key),
+            saver: epub_saver(Rc::clone(&store), key, sync),
             store,
         };
         (reader, content)
@@ -116,8 +142,8 @@ impl EpubReader {
         Rc::clone(&self.saver)
     }
 
-    /// Handles an input. Returns whether it asks to toggle the menu.
-    pub(super) fn update(&mut self, input: ReaderInput, zones: ClickZoneConfig) -> bool {
+    /// Handles an input.
+    pub(super) fn update(&mut self, input: ReaderInput, zones: ClickZoneConfig) -> EpubOutcome {
         let session = &mut self.session;
         let effects = match input {
             ReaderInput::Epub(event) => session.handle(event, zones),
@@ -172,22 +198,22 @@ impl EpubReader {
         effects
     }
 
-    fn apply(&mut self, effects: Vec<EpubEffect>) -> bool {
-        let mut toggle_menu = false;
+    fn apply(&mut self, effects: Vec<EpubEffect>) -> EpubOutcome {
+        let mut outcome = EpubOutcome::default();
         for effect in effects {
             match effect {
                 EpubEffect::Run(command) => self.send(command),
-                EpubEffect::ToggleMenu => toggle_menu = true,
+                EpubEffect::ToggleMenu => outcome.toggle_menu = true,
                 EpubEffect::PositionChanged => {
+                    outcome.moved = true;
                     if let Some(position) = self.session.position() {
                         self.saver.schedule(position.clone());
                     }
                 }
-                // Moving on to the next book comes with the catalog.
-                EpubEffect::ReachedEnd => {}
+                EpubEffect::ReachedEnd => outcome.past_end = true,
             }
         }
-        toggle_menu
+        outcome
     }
 
     fn send(&self, command: EpubCommand) {

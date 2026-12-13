@@ -2,13 +2,16 @@
 
 mod target;
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use target::{LocalKind, LocalTarget, ResolveError};
 
 use crate::book::OpenBook;
+use crate::natural_order;
 use crate::pdf::{PdfError, PdfPageSource, PdfRenderer};
-use crate::source::{ArchiveSource, ImageDirSource, OpenError, PageSource};
+use crate::source::{ArchiveSource, IMAGE_EXTENSIONS, ImageDirSource, OpenError, PageSource};
 
 impl OpenBook {
     /// Opens the local book a path was resolved to. PDF files are opened with
@@ -59,4 +62,40 @@ impl OpenBook {
             LocalKind::Epub => Ok(Self::Epub(target.path.clone())),
         }
     }
+}
+
+const BOOK_EXTENSIONS: [&str; 4] = ["cbz", "zip", "epub", "pdf"];
+
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    extension.is_some_and(|extension| extensions.contains(&extension.to_ascii_lowercase().as_str()))
+}
+
+/// Whether `path` looks like a book, judged by its name and, for a
+/// directory, by whether it holds an image.
+fn looks_like_book(path: &Path) -> bool {
+    if !path.is_dir() {
+        return has_extension(path, &BOOK_EXTENSIONS);
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|entry| has_extension(&entry.path(), &IMAGE_EXTENSIONS))
+}
+
+/// The book that follows `target` among those next to it, in the order a
+/// file manager lists them.
+#[must_use]
+pub fn next_book(target: &LocalTarget) -> Option<PathBuf> {
+    let current = target.path.file_name()?.to_str()?;
+    let entries = fs::read_dir(target.path.parent()?).ok()?;
+    let later = entries.flatten().filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        let follows = natural_order::compare(&name, current).is_gt();
+        (follows && !name.starts_with('.') && looks_like_book(&entry.path())).then_some(name)
+    });
+    let next = later.min_by(|a, b| natural_order::compare(a, b))?;
+    Some(target.path.with_file_name(next))
 }

@@ -2,13 +2,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bookwall_core::book::OpenBook;
-use bookwall_core::epub::EpubEvent;
+use bookwall_core::epub::{EpubEvent, EpubPosition};
 use bookwall_core::pdf::TocEntry;
 use bookwall_core::reader::{
     ClickZone, FitMode, Outcome, Placement, ReaderAction, ReaderSession, ReadingDirection, Side,
     Size, SpreadMode, StepSize,
 };
 use bookwall_core::store::Store;
+use bookwall_core::sync::ProgressPusher;
 use relm4::adw::prelude::*;
 use relm4::gtk::{self, gdk, gio, glib};
 use relm4::{Component, ComponentParts, ComponentSender, adw};
@@ -16,7 +17,7 @@ use relm4::{Component, ComponentParts, ComponentSender, adw};
 use crate::app::Presentation;
 use crate::input_settings::InputSettings;
 
-use super::epub::{EpubReader, EpubSettingChange, EpubWidgets};
+use super::epub::{EpubBook, EpubReader, EpubSettingChange, EpubWidgets};
 use super::input;
 use super::origin::BookOrigin;
 use super::page_view::PageView;
@@ -29,6 +30,7 @@ use super::toc_panel::{TocPanel, TocRow};
 
 /// How long the slider's page preview stays after the slider stops moving.
 const SCRUB_PREVIEW_LINGER: Duration = Duration::from_millis(900);
+const END_NOTICE: &str = "最後のページです。もう一度進むと次の本を開きます";
 
 /// What a reader window is opened with.
 #[derive(Debug)]
@@ -42,7 +44,18 @@ pub struct ReaderInit {
     pub start_page: Option<usize>,
     /// The page a server knows was read last, used when none is saved here.
     pub server_page: Option<usize>,
+    /// Where a server knows an EPUB was left.
+    pub server_epub: Option<EpubPosition>,
+    /// Tells the book's server how far it has been read.
+    pub sync: Option<ProgressPusher>,
     pub fullscreen: bool,
+}
+
+/// What a reader asks the application to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReaderOutput {
+    /// Go on to the book after this one.
+    NextBook,
 }
 
 #[derive(Debug)]
@@ -60,6 +73,10 @@ pub struct ReaderWindow {
     pages: Option<Pages>,
     thumbnails: Option<SharedThumbnails>,
     epub: Option<EpubReader>,
+    /// Whether going on past the end once more leads to the next book.
+    at_end: bool,
+    /// Messages to show briefly, oldest first.
+    notices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +154,8 @@ pub enum ReaderInput {
     ToggleFullscreen,
     /// The window manager changed the fullscreen state.
     FullscreenChanged(bool),
+    /// Show a message briefly.
+    Notice(String),
 }
 
 /// Work finished on a worker thread.
@@ -150,6 +169,9 @@ pub enum ReaderCommand {
 pub struct ReaderWidgets {
     window: adw::ApplicationWindow,
     toolbar: adw::ToolbarView,
+    toasts: adw::ToastOverlay,
+    /// How many of the model's notices have been shown.
+    shown_notices: usize,
     title: adw::WindowTitle,
     /// The widgets of a book that is read page by page.
     pages: Option<PageWidgets>,
@@ -176,6 +198,12 @@ impl ReaderWindow {
     #[must_use]
     pub fn is_fullscreen(&self) -> bool {
         self.fullscreen
+    }
+
+    /// The messages shown to the user so far, oldest first.
+    #[must_use]
+    pub fn notices(&self) -> &[String] {
+        &self.notices
     }
 
     #[must_use]
@@ -247,7 +275,7 @@ impl Component for ReaderWindow {
     type CommandOutput = ReaderCommand;
     type Init = ReaderInit;
     type Input = ReaderInput;
-    type Output = ();
+    type Output = ReaderOutput;
     type Root = adw::ApplicationWindow;
     type Widgets = ReaderWidgets;
 
@@ -275,7 +303,9 @@ impl Component for ReaderWindow {
             .bottom_bar_style(adw::ToolbarStyle::Raised)
             .build();
         toolbar.add_top_bar(&header);
-        window.set_content(Some(&toolbar));
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&toolbar));
+        window.set_content(Some(&toasts));
         input::install_window_actions(&window, &sender);
 
         let mut toc = Vec::new();
@@ -292,15 +322,13 @@ impl Component for ReaderWindow {
                     tracing::warn!(%error, "cannot read the saved reader state");
                     None
                 });
-                let start = init
-                    .start_page
-                    .or(start_page)
-                    .or(saved.map(|saved| saved.current_page))
-                    .or(init.server_page)
-                    .unwrap_or(0);
+                // The book resumes from wherever it was read furthest.
+                let here = saved.map(|saved| saved.current_page);
+                let resumed = here.into_iter().chain(init.server_page).max();
+                let start = init.start_page.or(start_page).or(resumed).unwrap_or(0);
                 let settings = saved.map(|saved| saved.settings).unwrap_or_default();
                 let session = ReaderSession::new(source.page_count(), start, settings);
-                let saver = page_saver(init.store, key);
+                let saver = page_saver(init.store, key, init.sync);
                 window.connect_close_request({
                     let saver = saver.clone();
                     move |_| {
@@ -338,13 +366,13 @@ impl Component for ReaderWindow {
                 )
             }
             OpenBook::Epub(path) => {
-                let (reader, book_view) = EpubReader::open(
-                    &path,
-                    init.origin.key(),
-                    init.store,
-                    init.presentation,
-                    &sender,
-                );
+                let book = EpubBook {
+                    key: init.origin.key(),
+                    server_position: init.server_epub,
+                    sync: init.sync,
+                };
+                let (reader, book_view) =
+                    EpubReader::open(&path, book, init.store, init.presentation, &sender);
                 let widgets = EpubWidgets::new(&book_view, &sender);
                 // Reflowed text is laid out between the bars, not under them.
                 toolbar.set_extend_content_to_top_edge(false);
@@ -386,6 +414,8 @@ impl Component for ReaderWindow {
             pages,
             thumbnails,
             epub,
+            at_end: false,
+            notices: Vec::new(),
         };
         if let Some(pages) = &mut model.pages {
             pages.request_pages(&sender);
@@ -393,6 +423,8 @@ impl Component for ReaderWindow {
         let mut widgets = ReaderWidgets {
             window,
             toolbar,
+            toasts,
+            shown_notices: 0,
             title,
             pages: page_widgets,
             epub: epub_widgets,
@@ -416,6 +448,7 @@ impl Component for ReaderWindow {
                 self.input.set_click_zones(zones);
             }
             ReaderInput::Escape => self.escape(),
+            ReaderInput::Notice(notice) => self.notices.push(notice),
             ReaderInput::ScrubRested(serial) => {
                 if self.scrub.is_some_and(|scrub| scrub.serial == serial) {
                     self.scrub = None;
@@ -443,12 +476,24 @@ impl Component for ReaderWindow {
                 self.update_pages(ReaderInput::GoTo(page), &sender);
             }
             input => {
-                if let Some(epub) = &mut self.epub {
-                    if epub.update(input, self.input.click_zones()) {
+                let (moved, past_end) = if let Some(epub) = &mut self.epub {
+                    let outcome = epub.update(input, self.input.click_zones());
+                    if outcome.toggle_menu {
                         self.menu_visible = !self.menu_visible;
                     }
+                    (outcome.moved, outcome.past_end)
                 } else {
-                    self.update_pages(input, &sender);
+                    self.update_pages(input, &sender)
+                };
+                if past_end && self.at_end {
+                    self.at_end = false;
+                    // The application outlives its windows.
+                    let _ = sender.output(ReaderOutput::NextBook);
+                } else if past_end {
+                    self.at_end = true;
+                    self.notices.push(END_NOTICE.to_owned());
+                } else if moved {
+                    self.at_end = false;
                 }
             }
         }
@@ -478,6 +523,11 @@ impl Component for ReaderWindow {
     }
 
     fn update_view(&self, widgets: &mut Self::Widgets, _sender: ComponentSender<Self>) {
+        for notice in &self.notices[widgets.shown_notices..] {
+            widgets.toasts.add_toast(adw::Toast::new(notice));
+        }
+        widgets.shown_notices = self.notices.len();
+
         if widgets.window.is_fullscreen() != self.fullscreen {
             widgets.window.set_fullscreened(self.fullscreen);
         }
@@ -553,10 +603,11 @@ impl ReaderWindow {
         }
     }
 
-    /// Handles the inputs that act on the pages of the book.
-    fn update_pages(&mut self, input: ReaderInput, sender: &ComponentSender<Self>) {
+    /// Handles the inputs that act on the pages of the book. Returns whether
+    /// the page changed, and whether the input asked to go on past the last one.
+    fn update_pages(&mut self, input: ReaderInput, sender: &ComponentSender<Self>) -> (bool, bool) {
         let Some(pages) = &mut self.pages else {
-            return;
+            return (false, false);
         };
         let session = &mut pages.session;
         let (page, settings) = (session.current_page(), session.settings());
@@ -646,15 +697,18 @@ impl ReaderWindow {
             | ReaderInput::Escape
             | ReaderInput::ToggleMenu
             | ReaderInput::ToggleFullscreen
+            | ReaderInput::Notice(_)
             | ReaderInput::FullscreenChanged(_) => Outcome::Unchanged,
         };
         if outcome == Outcome::ToggleMenu {
             self.menu_visible = !self.menu_visible;
         }
-        if (session.current_page(), session.settings()) != (page, settings) {
+        let moved = session.current_page() != page;
+        if moved || session.settings() != settings {
             pages.save();
         }
         pages.request_pages(sender);
+        (moved, outcome == Outcome::PastEnd)
     }
 }
 

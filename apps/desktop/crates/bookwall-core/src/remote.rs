@@ -5,7 +5,8 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use reqwest::blocking::{Client, ClientBuilder, RequestBuilder, Response};
-use reqwest::{StatusCode, redirect};
+use reqwest::header::CONTENT_TYPE;
+use reqwest::{Method, StatusCode, redirect};
 use url::{Origin, Url};
 
 use crate::opds::{Feed, ParseFeedError};
@@ -31,6 +32,8 @@ pub enum RemoteError {
     Transport(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("the server did not send an OPDS feed")]
     Feed(#[from] ParseFeedError),
+    #[error("the server sent an answer that cannot be understood")]
+    Answer(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("cannot store what was downloaded")]
     Store(#[from] io::Error),
 }
@@ -45,6 +48,13 @@ impl From<reqwest::Error> for RemoteError {
             Self::Transport(error.into())
         }
     }
+}
+
+/// How a document is sent to a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    Put,
+    Post,
 }
 
 /// What signs requests to a server in.
@@ -156,11 +166,41 @@ impl Remote {
         }
     }
 
+    /// Fetches the JSON document at `url`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the request fails.
+    pub fn json(&self, url: &Url) -> Result<String, RemoteError> {
+        Ok(self.send(self.get(url))?.text()?)
+    }
+
+    /// Sends the JSON document `body` to `url`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the request fails.
+    pub fn send_json(&self, verb: Verb, url: &Url, body: String) -> Result<(), RemoteError> {
+        let method = match verb {
+            Verb::Put => Method::PUT,
+            Verb::Post => Method::POST,
+        };
+        let request = self
+            .request(method, url)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body);
+        self.send(request).map(drop)
+    }
+
     fn get(&self, url: &Url) -> RequestBuilder {
+        self.request(Method::GET, url)
+    }
+
+    fn request(&self, method: Method, url: &Url) -> RequestBuilder {
         if url.origin() != self.origin {
-            return self.public.get(url.clone());
+            return self.public.request(method, url.clone());
         }
-        let request = self.server.get(url.clone());
+        let request = self.server.request(method, url.clone());
         match &self.credentials {
             Credentials::None => request,
             Credentials::Basic { username, password } => {

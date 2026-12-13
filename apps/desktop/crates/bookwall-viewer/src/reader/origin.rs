@@ -1,7 +1,9 @@
 use bookwall_core::book::OpenBook;
+use bookwall_core::epub::EpubPosition;
 use bookwall_core::local::LocalTarget;
 use bookwall_core::server::ServerId;
 use bookwall_core::store::BookKey;
+use bookwall_core::sync::ProgressSync;
 
 /// Where the book in a reader window comes from.
 #[derive(Debug, Clone)]
@@ -26,6 +28,12 @@ pub struct RemoteOpen {
     pub content: OpenBook,
     /// The page the server knows was read last, counted from 0.
     pub server_page: Option<usize>,
+    /// Where the server knows an EPUB was left.
+    pub server_epub: Option<EpubPosition>,
+    /// Where the server keeps the book's progress, if it does.
+    pub sync: Option<ProgressSync>,
+    /// The book whose reader window this one takes the place of.
+    pub replaces: Option<RemoteBook>,
 }
 
 impl BookOrigin {

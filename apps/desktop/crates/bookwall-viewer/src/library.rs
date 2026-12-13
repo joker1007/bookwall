@@ -1,11 +1,14 @@
 //! The window that lists servers and opens local books.
 
 mod catalog;
+mod collection_dialog;
 mod feed_view;
 mod server_dialog;
 mod servers;
 mod window;
 
-pub use catalog::{Browsing, FeedPage, FeedState, Layout};
+pub use catalog::{
+    Browsing, Collection, CollectionPicker, FeedPage, FeedState, Layout, PickerState,
+};
 pub use servers::{AuthChoice, Connection, ServerForm};
 pub use window::{Editor, LibraryInit, LibraryInput, LibraryOutput, LibraryWindow};

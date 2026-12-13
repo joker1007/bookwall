@@ -5,12 +5,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bookwall_core::book::OpenBook;
-use bookwall_core::catalog::{Catalog, SortOrder};
+use bookwall_core::catalog::{BookFileError, Catalog, SortOrder};
 use bookwall_core::disk_cache::DiskCache;
-use bookwall_core::opds::{Book, Entry, Feed};
+use bookwall_core::epub::EpubPosition;
+use bookwall_core::opds::{Book, Entry, Feed, FeedLinks};
 use bookwall_core::page::PageImage;
 use bookwall_core::server::{SecretStore, Server, ServerId};
 use bookwall_core::store::Store;
+use bookwall_core::sync::ProgressSync;
 use relm4::adw::prelude::*;
 use relm4::gtk::gio;
 use relm4::{Component, ComponentParts, ComponentSender, adw, gtk};
@@ -19,7 +21,11 @@ use crate::app::Presentation;
 use crate::reader::texture::texture_from;
 use crate::reader::{RemoteBook, RemoteOpen};
 
-use super::catalog::{Browsing, Covers, FeedPage, FeedState, Layout, fetch_cover, fetch_feed};
+use super::catalog::{
+    Browsing, Collection, CollectionPicker, Covers, FeedPage, FeedState, Layout, PickerState,
+    fetch_collections, fetch_cover, fetch_feed,
+};
+use super::collection_dialog::CollectionDialog;
 use super::feed_view::FeedView;
 use super::server_dialog::ServerDialog;
 use super::servers::{Connection, ServerForm, describe_invalid, describe_remote, probe};
@@ -69,12 +75,24 @@ pub enum LibraryInput {
     ToggleLayout,
     /// A cell that shows the cover at this URL came into view.
     NeedCover(String),
+    /// Open the book that follows this one in the feed it was opened from,
+    /// in place of its reader window.
+    OpenAfter(RemoteBook),
+    /// Mark a book of the feed on top as a favorite, by its position in the feed.
+    AddFavorite(usize),
+    /// Choose the collection a book of the feed on top is added to.
+    PickCollection(usize),
+    /// Add the book being picked for to a collection, by its position in the list.
+    AddToCollection(usize),
+    ClosePicker,
 }
 
 /// What the library asks the application to do.
 #[derive(Debug)]
 pub enum LibraryOutput {
-    OpenBook(RemoteOpen),
+    OpenBook(Box<RemoteOpen>),
+    /// No book follows this one where the library is looking.
+    NoNextBook(RemoteBook),
 }
 
 #[derive(Debug)]
@@ -97,9 +115,21 @@ pub enum LibraryCommand {
     },
     /// A book's file was downloaded, or could not be.
     BookFile {
-        book: RemoteBook,
-        outcome: Result<PathBuf, String>,
+        opening: Opening,
+        /// The file, and where the server knows the book was left.
+        outcome: Result<(PathBuf, Option<EpubPosition>), String>,
     },
+    /// Something the user asked of the server was done, or failed.
+    Acted(String),
+    Collections(Result<Vec<Collection>, String>),
+}
+
+/// A book on its way to a reader window.
+#[derive(Debug)]
+pub struct Opening {
+    book: RemoteBook,
+    sync: Option<ProgressSync>,
+    replaces: Option<RemoteBook>,
 }
 
 /// The server being added or edited.
@@ -146,6 +176,7 @@ pub struct LibraryWindow {
     covers: Rc<RefCell<Covers>>,
     /// The id of the feed page opened last.
     last_page: u64,
+    picker: Option<CollectionPicker>,
 }
 
 impl fmt::Debug for LibraryWindow {
@@ -172,6 +203,12 @@ impl LibraryWindow {
     #[must_use]
     pub fn browsing(&self) -> Option<&Browsing> {
         self.browsing.as_ref()
+    }
+
+    /// The choice of a collection in progress, if there is one.
+    #[must_use]
+    pub fn picker(&self) -> Option<&CollectionPicker> {
+        self.picker.as_ref()
     }
 
     #[must_use]
@@ -327,6 +364,7 @@ pub struct LibraryWidgets {
     /// The servers the list shows, to rebuild it only when they change.
     listed: Vec<Server>,
     dialog: Option<ServerDialog>,
+    picker: Option<CollectionDialog>,
     navigation: adw::NavigationView,
     /// The views of the feeds being browsed, the root first.
     feed_views: Vec<FeedView>,
@@ -382,6 +420,7 @@ impl Component for LibraryWindow {
             layout,
             covers: Rc::default(),
             last_page: 0,
+            picker: None,
         };
         model.reload_servers();
 
@@ -516,6 +555,7 @@ impl Component for LibraryWindow {
             servers,
             listed: Vec::new(),
             dialog: None,
+            picker: None,
             navigation,
             feed_views: Vec::new(),
             shown_notices: 0,
@@ -562,6 +602,13 @@ impl Component for LibraryWindow {
                 Layout::List => Layout::Grid,
             }),
             LibraryInput::NeedCover(url) => self.load_cover(url, &sender),
+            LibraryInput::OpenAfter(book) => self.open_after(book, &sender),
+            LibraryInput::AddFavorite(entry) => self.add_favorite(entry, &sender),
+            LibraryInput::PickCollection(entry) => self.pick_collection(entry, &sender),
+            LibraryInput::AddToCollection(collection) => {
+                self.add_to_collection(collection, &sender);
+            }
+            LibraryInput::ClosePicker => self.picker = None,
         }
         self.sync(widgets, &sender);
     }
@@ -601,22 +648,34 @@ impl Component for LibraryWindow {
                     }
                 }
             }
-            LibraryCommand::BookFile { book, outcome } => match outcome {
-                Ok(path) => {
+            LibraryCommand::BookFile { opening, outcome } => match outcome {
+                Ok((path, server_epub)) => {
                     let open = RemoteOpen {
-                        book,
+                        book: opening.book,
                         content: OpenBook::Epub(path),
                         server_page: None,
+                        server_epub,
+                        sync: opening.sync,
+                        replaces: opening.replaces,
                     };
                     // The application outlives its library window.
-                    let _ = sender.output(LibraryOutput::OpenBook(open));
+                    let _ = sender.output(LibraryOutput::OpenBook(Box::new(open)));
                 }
                 Err(reason) => {
-                    let title = &book.title;
+                    let title = &opening.book.title;
                     self.notices
                         .push(format!("「{title}」を開けませんでした: {reason}"));
                 }
             },
+            LibraryCommand::Acted(notice) => self.notices.push(notice),
+            LibraryCommand::Collections(collections) => {
+                if let Some(picker) = &mut self.picker {
+                    picker.state = match collections {
+                        Ok(collections) => PickerState::Loaded(collections),
+                        Err(reason) => PickerState::Failed(reason),
+                    };
+                }
+            }
         }
         self.sync(widgets, &sender);
     }
@@ -684,6 +743,20 @@ impl LibraryWindow {
             }
             (None, Some(_)) => {
                 if let Some(dialog) = widgets.dialog.take() {
+                    dialog.close();
+                }
+            }
+            _ => {}
+        }
+
+        match (&self.picker, &mut widgets.picker) {
+            (Some(picker), Some(dialog)) => dialog.sync(picker),
+            (Some(picker), None) if self.presentation == Presentation::Visible => {
+                let dialog = CollectionDialog::present(&widgets.window, picker, sender);
+                widgets.picker = Some(dialog);
+            }
+            (None, Some(_)) => {
+                if let Some(dialog) = widgets.picker.take() {
                     dialog.close();
                 }
             }
@@ -881,21 +954,31 @@ impl LibraryWindow {
                     .notices
                     .push("リンク先の URL が正しくありません".to_owned()),
             },
-            Entry::Book(book) => self.open_book(&feed_url, book, sender),
+            Entry::Book(book) => self.open_book(&feed_url, book, None, sender),
         }
     }
 
-    fn open_book(&mut self, feed_url: &url::Url, book: Book, sender: &ComponentSender<Self>) {
+    fn open_book(
+        &mut self,
+        feed_url: &url::Url,
+        book: Book,
+        replaces: Option<RemoteBook>,
+        sender: &ComponentSender<Self>,
+    ) {
         let Some(browsing) = &self.browsing else {
             return;
         };
         let Some(catalog) = browsing.catalog.clone() else {
             return;
         };
-        let remote = RemoteBook {
-            server: browsing.server.id,
-            id: book.id.clone(),
-            title: book.title.clone(),
+        let opening = Opening {
+            book: RemoteBook {
+                server: browsing.server.id,
+                id: book.id.clone(),
+                title: book.title.clone(),
+            },
+            sync: ProgressSync::for_book(Arc::clone(&catalog), &browsing.server, &book),
+            replaces,
         };
         let streamed = book
             .pages
@@ -903,16 +986,19 @@ impl LibraryWindow {
             .is_some_and(|pages| pages.page_count > 0);
         if streamed && let Some(source) = catalog.page_source(feed_url, &book) {
             let open = RemoteOpen {
-                book: remote,
+                book: opening.book,
                 content: OpenBook::Pages {
                     source: Arc::new(source),
                     start_page: None,
                     toc: Vec::new(),
                 },
                 server_page: book.pages.as_ref().and_then(|pages| pages.last_read),
+                server_epub: None,
+                sync: opening.sync,
+                replaces: opening.replaces,
             };
             // The application outlives its library window.
-            let _ = sender.output(LibraryOutput::OpenBook(open));
+            let _ = sender.output(LibraryOutput::OpenBook(Box::new(open)));
         } else if book.is_epub() && book.acquisition.is_some() {
             self.notices
                 .push(format!("「{}」をダウンロードしています", book.title));
@@ -924,17 +1010,26 @@ impl LibraryWindow {
                         "cannot download a book"
                     );
                     match &error {
-                        bookwall_core::catalog::BookFileError::NoFile => {
+                        BookFileError::NoFile => {
                             "ダウンロードできるファイルがありません".to_owned()
                         }
-                        bookwall_core::catalog::BookFileError::Download(error) => {
-                            describe_remote(error)
-                        }
+                        BookFileError::Download(error) => describe_remote(error),
                     }
                 });
+                // A server that cannot say where the book was left does not
+                // keep it from being read.
+                let server_epub = opening.sync.as_ref().and_then(|sync| {
+                    let progress = sync.pull().inspect_err(|error| {
+                        tracing::warn!(
+                            error = error as &dyn std::error::Error,
+                            "cannot ask the server for the progress"
+                        );
+                    });
+                    progress.ok()?.epub
+                });
                 LibraryCommand::BookFile {
-                    book: remote,
-                    outcome,
+                    opening,
+                    outcome: outcome.map(|path| (path, server_epub)),
                 }
             });
         } else {
@@ -943,6 +1038,110 @@ impl LibraryWindow {
                 book.title
             ));
         }
+    }
+
+    /// Opens the book that follows `book` in the feed it is found in, looking
+    /// from the feed on top down to the root.
+    fn open_after(&mut self, book: RemoteBook, sender: &ComponentSender<Self>) {
+        let next = self.browsing.as_ref().and_then(|browsing| {
+            if browsing.server.id != book.server {
+                return None;
+            }
+            browsing.pages.iter().rev().find_map(|page| {
+                let entries = page.entries();
+                let mut books = entries.iter().filter_map(|(_, entry)| match entry {
+                    Entry::Book(listed) => Some(listed),
+                    Entry::Navigation(_) => None,
+                });
+                books.find(|listed| listed.id == book.id)?;
+                let next = books.find(|listed| listed.is_readable())?;
+                Some((page.url.clone(), next.clone()))
+            })
+        });
+        match next {
+            Some((feed_url, next)) => self.open_book(&feed_url, next, Some(book), sender),
+            None => {
+                // The application outlives its library window.
+                let _ = sender.output(LibraryOutput::NoNextBook(book));
+            }
+        }
+    }
+
+    /// The book at `entry` of the feed on top with the number in its id, the
+    /// link of that feed that `link` picks, and the connection to act through.
+    fn book_action(
+        &self,
+        entry: usize,
+        link: impl FnOnce(&FeedLinks) -> Option<&str>,
+    ) -> Option<(i64, String, url::Url, Arc<Catalog>)> {
+        let browsing = self.browsing.as_ref()?;
+        let page = browsing.pages.last()?;
+        let feed = page.feed()?;
+        let Entry::Book(book) = feed.entries.get(entry)? else {
+            return None;
+        };
+        let url = page.url.join(link(&feed.links)?).ok()?;
+        let catalog = browsing.catalog.clone()?;
+        Some((book.numeric_id()?, book.title.clone(), url, catalog))
+    }
+
+    fn add_favorite(&mut self, entry: usize, sender: &ComponentSender<Self>) {
+        let action = self.book_action(entry, |links| links.favorites.as_deref());
+        let Some((book, title, url, catalog)) = action else {
+            return;
+        };
+        sender.spawn_oneshot_command(move || {
+            LibraryCommand::Acted(match catalog.add_favorites(&url, &[book]) {
+                Ok(()) => format!("「{title}」をお気に入りに追加しました"),
+                Err(error) => {
+                    let reason = describe_remote(&error);
+                    format!("お気に入りに追加できませんでした: {reason}")
+                }
+            })
+        });
+    }
+
+    fn pick_collection(&mut self, entry: usize, sender: &ComponentSender<Self>) {
+        let action = self.book_action(entry, |links| links.collections.as_deref());
+        let Some((book, title, url, catalog)) = action else {
+            return;
+        };
+        self.picker = Some(CollectionPicker {
+            book,
+            title,
+            state: PickerState::Loading,
+        });
+        sender.spawn_oneshot_command(move || {
+            LibraryCommand::Collections(fetch_collections(&catalog, &url))
+        });
+    }
+
+    fn add_to_collection(&mut self, collection: usize, sender: &ComponentSender<Self>) {
+        let Some(picker) = self.picker.take() else {
+            return;
+        };
+        let catalog = self
+            .browsing
+            .as_ref()
+            .and_then(|browsing| browsing.catalog.clone());
+        let PickerState::Loaded(collections) = picker.state else {
+            return;
+        };
+        let (Some(collection), Some(catalog)) = (collections.into_iter().nth(collection), catalog)
+        else {
+            return;
+        };
+        let (book, title) = (picker.book, picker.title);
+        sender.spawn_oneshot_command(move || {
+            let name = &collection.title;
+            LibraryCommand::Acted(match catalog.add_to_collection(&collection.url, &[book]) {
+                Ok(()) => format!("「{title}」を「{name}」に追加しました"),
+                Err(error) => {
+                    let reason = describe_remote(&error);
+                    format!("「{name}」に追加できませんでした: {reason}")
+                }
+            })
+        });
     }
 
     fn open_facet(&mut self, facet: usize, sender: &ComponentSender<Self>) {

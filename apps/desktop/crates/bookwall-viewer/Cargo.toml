@@ -31,6 +31,7 @@ poppler = ["dep:bookwall-pdf-poppler"]
 webkit = ["dep:include_dir", "dep:webkit6"]
 
 [dev-dependencies]
+serde_json.workspace = true
 bookwall-test-support.workspace = true
 cairo-rs = { version = "0.22", features = ["pdf", "v1_16"] }
 image.workspace = true

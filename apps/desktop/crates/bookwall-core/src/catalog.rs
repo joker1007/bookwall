@@ -9,7 +9,7 @@ use url::Url;
 use crate::disk_cache::{CacheKey, DiskCache};
 use crate::natural_order;
 use crate::opds::{Book, Entry, Feed};
-use crate::remote::{Remote, RemoteError};
+use crate::remote::{Remote, RemoteError, Verb};
 use crate::server::ServerId;
 use crate::source::RemotePageSource;
 
@@ -47,6 +47,32 @@ impl Catalog {
     #[must_use]
     pub fn cache(&self) -> &DiskCache {
         &self.cache
+    }
+
+    /// Marks `books`, by the numbers in their ids, as favorites through the
+    /// link a feed gives for it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the request fails.
+    pub fn add_favorites(&self, favorites: &Url, books: &[i64]) -> Result<(), RemoteError> {
+        let body = serde_json::json!({ "book_ids": books });
+        self.remote
+            .send_json(Verb::Post, favorites, body.to_string())
+    }
+
+    /// Adds `books` to the collection whose feed is at `collection`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the request fails.
+    pub fn add_to_collection(&self, collection: &Url, books: &[i64]) -> Result<(), RemoteError> {
+        let mut members = collection.clone();
+        let path = format!("{}/books", collection.path().trim_end_matches('/'));
+        members.set_path(&path);
+        let body = serde_json::json!({ "book_ids": books });
+        self.remote
+            .send_json(Verb::Post, &members, body.to_string())
     }
 
     /// Fetches the feed at `url`, whole: the feeds that continue it are

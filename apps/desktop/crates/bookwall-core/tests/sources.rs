@@ -175,3 +175,28 @@ fn books_without_images_cannot_be_opened() {
         })
     ));
 }
+
+#[test]
+fn the_next_book_is_the_one_listed_after_it() {
+    let dir = TempDir::new().expect("tempdir");
+    let book = |name: &str| fs::write(dir.path().join(name), b"book").expect("writable");
+    book("vol 2.cbz");
+    book("vol 10.cbz");
+    book("vol 3.txt");
+    book(".vol 4.cbz");
+    fs::create_dir(dir.path().join("vol 5")).expect("writable");
+    fs::write(dir.path().join("vol 5/1.png"), png(0)).expect("writable");
+    fs::create_dir(dir.path().join("vol 6")).expect("writable");
+    book("vol 7.epub");
+
+    let after = |name: &str| {
+        let target = LocalTarget::resolve(&dir.path().join(name)).expect("a book");
+        let next = bookwall_core::local::next_book(&target)?;
+        Some(next.file_name()?.to_str()?.to_owned())
+    };
+    assert_eq!(after("vol 2.cbz").as_deref(), Some("vol 5"));
+    // A single image stands for the directory that holds it.
+    assert_eq!(after("vol 5/1.png").as_deref(), Some("vol 7.epub"));
+    assert_eq!(after("vol 7.epub").as_deref(), Some("vol 10.cbz"));
+    assert_eq!(after("vol 10.cbz"), None);
+}

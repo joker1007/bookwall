@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use bookwall_core::epub::EpubPosition;
 use bookwall_core::store::{BookKey, SavedReaderState, Store};
+use bookwall_core::sync::{Progress, ProgressPusher};
 use relm4::gtk::glib;
 
 /// How long changes are collected before the latest one is written.
@@ -71,20 +72,40 @@ impl<T: 'static> Debounced<T> {
 
 pub(super) type ProgressSaver = Debounced<SavedReaderState>;
 
-/// Saves the page and settings of a book read page by page.
-pub(super) fn page_saver(store: Rc<Store>, book: BookKey) -> Rc<ProgressSaver> {
-    Debounced::new(move |state| {
+/// Saves the page and settings of a book read page by page, and tells the
+/// book's server the page through `pusher`.
+pub(super) fn page_saver(
+    store: Rc<Store>,
+    book: BookKey,
+    pusher: Option<ProgressPusher>,
+) -> Rc<ProgressSaver> {
+    let sent = Cell::new(None);
+    Debounced::new(move |state: SavedReaderState| {
         if let Err(error) = store.save_reader_state(&book, &state) {
             tracing::warn!(%error, book = book.as_str(), "cannot save the reader state");
+        }
+        // A change of settings alone is nothing the server keeps.
+        let page = Some(state.current_page);
+        if let Some(pusher) = &pusher
+            && sent.replace(page) != page
+        {
+            pusher.push(Progress::Page(state.current_page));
         }
     })
 }
 
-/// Saves the position in an EPUB.
-pub(super) fn epub_saver(store: Rc<Store>, book: BookKey) -> Rc<Debounced<EpubPosition>> {
-    Debounced::new(move |position| {
+/// Saves the position in an EPUB, and tells the book's server through `pusher`.
+pub(super) fn epub_saver(
+    store: Rc<Store>,
+    book: BookKey,
+    pusher: Option<ProgressPusher>,
+) -> Rc<Debounced<EpubPosition>> {
+    Debounced::new(move |position: EpubPosition| {
         if let Err(error) = store.save_epub_position(&book, &position) {
             tracing::warn!(%error, book = book.as_str(), "cannot save the EPUB position");
+        }
+        if let Some(pusher) = &pusher {
+            pusher.push(Progress::Epub(position));
         }
     })
 }

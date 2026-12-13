@@ -5,16 +5,18 @@ use std::fmt;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::Duration;
 
 use bookwall_core::book::OpenBook;
 use bookwall_core::config::ConfigFile;
 use bookwall_core::dirs::{AppDirs, PlatformDirs};
 use bookwall_core::disk_cache::DiskCache;
-use bookwall_core::local::{LocalTarget, ResolveError};
+use bookwall_core::local::{self, LocalTarget, ResolveError};
 use bookwall_core::pdf::PdfRenderer;
 use bookwall_core::server::{MemorySecrets, SecretStore};
 use bookwall_core::source::OpenError;
-use bookwall_core::store::Store;
+use bookwall_core::store::{BookKey, Store};
+use bookwall_core::sync::{ProgressPusher, SyncActivity};
 use clap::Parser;
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
@@ -22,17 +24,20 @@ use relm4::{Component, ComponentController, Controller, RelmApp, adw, gtk};
 
 use crate::cli::Cli;
 use crate::input_settings::InputSettings;
-use crate::library::{LibraryInit, LibraryOutput, LibraryWindow};
-use crate::reader::{BookOrigin, ReaderInit, ReaderWindow, RemoteOpen};
+use crate::library::{LibraryInit, LibraryInput, LibraryOutput, LibraryWindow};
+use crate::reader::{BookOrigin, ReaderInit, ReaderInput, ReaderOutput, ReaderWindow, RemoteOpen};
 use crate::secrets::platform_secrets;
 
 pub const APP_ID: &str = "net.joker1007.bookwall.Viewer";
 
+const NO_NEXT_BOOK: &str = "次の本はありません";
 const DATABASE_FILE: &str = "bookwall.db";
 const CONFIG_FILE: &str = "config.toml";
 const REMOTE_CACHE_DIR: &str = "remote";
 /// Disk space for pages, covers and books fetched from servers, in bytes.
 const REMOTE_CACHE_CAPACITY: u64 = 2 * 1024 * 1024 * 1024;
+/// How long the application waits at exit for progress on its way to servers.
+const SYNC_GRACE: Duration = Duration::from_secs(5);
 
 /// Keyboard shortcuts of the application and window actions.
 const DEFAULT_ACCELS: [(&str, &[&str]); 28] = [
@@ -111,8 +116,15 @@ pub fn run() -> glib::ExitCode {
         secrets,
         cache,
     );
-    gtk_app.connect_command_line(move |_, command_line| app.handle_command_line(command_line));
-    gtk_app.run()
+    gtk_app.connect_command_line({
+        let app = app.clone();
+        move |_, command_line| app.handle_command_line(command_line)
+    });
+    let code = gtk_app.run();
+    if !app.wait_for_sync(SYNC_GRACE) {
+        tracing::warn!("the last reading positions did not reach their servers");
+    }
+    code
 }
 
 /// Opens the user's database, falling back to one that lasts for this run
@@ -173,6 +185,7 @@ struct Inner {
     input: Rc<InputSettings>,
     secrets: Arc<dyn SecretStore>,
     cache: Arc<DiskCache>,
+    sync_activity: Arc<SyncActivity>,
     pdf: Option<Box<dyn PdfRenderer>>,
     library: RefCell<Option<Controller<LibraryWindow>>>,
     readers: RefCell<Vec<Controller<ReaderWindow>>>,
@@ -207,6 +220,7 @@ impl App {
                 input: Rc::new(input),
                 secrets,
                 cache,
+                sync_activity: Arc::default(),
                 pdf: pdf_renderer(),
                 library: RefCell::new(None),
                 readers: RefCell::new(Vec::new()),
@@ -270,8 +284,13 @@ impl App {
                         let Some(inner) = inner.upgrade() else {
                             return;
                         };
+                        let app = App { inner };
                         match output {
-                            LibraryOutput::OpenBook(open) => App { inner }.open_remote(open),
+                            LibraryOutput::OpenBook(open) => app.open_remote(*open),
+                            LibraryOutput::NoNextBook(book) => {
+                                let key = BookOrigin::Remote(book).key();
+                                app.notify_reader(&key, NO_NEXT_BOOK);
+                            }
                         }
                     });
             let window = controller.widget();
@@ -325,6 +344,8 @@ impl App {
             presentation: self.inner.presentation,
             start_page,
             server_page: None,
+            server_epub: None,
+            sync: None,
             fullscreen,
         });
         Ok(())
@@ -334,9 +355,12 @@ impl App {
     /// window already reading it.
     pub fn open_remote(&self, open: RemoteOpen) {
         let origin = BookOrigin::Remote(open.book);
+        let replaced = open.replaces.map(|book| BookOrigin::Remote(book).key());
         if self.raise_reader(&origin) {
             return;
         }
+        let replaced = replaced.and_then(|key| self.reader_window(&key));
+        let activity = &self.inner.sync_activity;
         self.launch_reader(ReaderInit {
             origin,
             book: open.content,
@@ -345,27 +369,104 @@ impl App {
             presentation: self.inner.presentation,
             start_page: None,
             server_page: open.server_page,
-            fullscreen: false,
+            server_epub: open.server_epub,
+            sync: open
+                .sync
+                .map(|sync| ProgressPusher::new(sync, Arc::clone(activity))),
+            fullscreen: replaced
+                .as_ref()
+                .is_some_and(|window| window.is_fullscreen()),
         });
+        if let Some(window) = replaced {
+            close_window(&window);
+        }
+    }
+
+    /// Waits until the progress on its way to servers has arrived, for
+    /// `limit` at most. Returns whether all of it arrived.
+    pub fn wait_for_sync(&self, limit: Duration) -> bool {
+        self.inner.sync_activity.wait_idle(limit)
+    }
+
+    fn reader_window(&self, key: &BookKey) -> Option<adw::ApplicationWindow> {
+        self.with_readers(|readers| {
+            let reader = readers
+                .iter()
+                .find(|reader| reader.model().origin().key() == *key);
+            reader.map(|reader| reader.widget().clone())
+        })
+    }
+
+    /// Shows `notice` in the window that reads the book saved under `key`.
+    fn notify_reader(&self, key: &BookKey, notice: &str) {
+        self.with_readers(|readers| {
+            let reader = readers
+                .iter()
+                .find(|reader| reader.model().origin().key() == *key);
+            if let Some(reader) = reader {
+                reader.emit(ReaderInput::Notice(notice.to_owned()));
+            }
+        });
+    }
+
+    /// Opens the book that follows the one of `origin` in place of its window.
+    fn open_next_book(&self, origin: &BookOrigin) {
+        match origin {
+            BookOrigin::Local(target) => {
+                let key = origin.key();
+                let Some(next) = local::next_book(target) else {
+                    self.notify_reader(&key, NO_NEXT_BOOK);
+                    return;
+                };
+                let current = self.reader_window(&key);
+                let fullscreen = current
+                    .as_ref()
+                    .is_some_and(|window| window.is_fullscreen());
+                match self.open_reader(&next, None, fullscreen) {
+                    Ok(()) => {
+                        if let Some(window) = current {
+                            close_window(&window);
+                        }
+                    }
+                    Err(failure) => {
+                        tracing::warn!(%failure, "cannot open the next book");
+                        let notice = format!("次の本を開けませんでした: {failure}");
+                        self.notify_reader(&key, &notice);
+                    }
+                }
+            }
+            BookOrigin::Remote(book) => {
+                let asked = self.with_library(|library| {
+                    library.emit(LibraryInput::OpenAfter(book.clone()));
+                });
+                if asked.is_none() {
+                    self.notify_reader(&origin.key(), NO_NEXT_BOOK);
+                }
+            }
+        }
     }
 
     /// Raises the window that reads the book of `origin`, if there is one.
     fn raise_reader(&self, origin: &BookOrigin) -> bool {
-        let key = origin.key();
-        let already_open = self.with_readers(|readers| {
-            readers
-                .iter()
-                .find(|reader| reader.model().origin().key() == key)
-                .map(|reader| reader.widget().clone())
-        });
-        if let Some(window) = &already_open {
+        let window = self.reader_window(&origin.key());
+        if let Some(window) = &window {
             self.present(window);
         }
-        already_open.is_some()
+        window.is_some()
     }
 
     fn launch_reader(&self, init: ReaderInit) {
-        let controller = ReaderWindow::builder().launch(init).detach();
+        let (origin, inner) = (init.origin.clone(), Rc::downgrade(&self.inner));
+        let controller = ReaderWindow::builder()
+            .launch(init)
+            .connect_receiver(move |_, output| {
+                let Some(inner) = inner.upgrade() else {
+                    return;
+                };
+                match output {
+                    ReaderOutput::NextBook => App { inner }.open_next_book(&origin),
+                }
+            });
         let window = controller.widget().clone();
         window.set_application(Some(&self.inner.gtk_app));
         let inner = Rc::downgrade(&self.inner);
@@ -510,6 +611,19 @@ impl App {
         let dialog = adw::AlertDialog::new(Some("開けませんでした"), Some(&failure.to_string()));
         dialog.add_response("close", "閉じる");
         dialog.present(self.inner.gtk_app.active_window().as_ref());
+    }
+}
+
+/// Closes a window as its close button would. `gtk::Window::close` ignores
+/// a window that was never put on screen.
+fn close_window(window: &adw::ApplicationWindow) {
+    if window.is_realized() {
+        window.close();
+        return;
+    }
+    let handled: bool = window.emit_by_name("close-request", &[]);
+    if !handled {
+        window.destroy();
     }
 }
 

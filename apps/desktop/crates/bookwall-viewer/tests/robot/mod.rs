@@ -18,7 +18,7 @@ use bookwall_viewer::app::{App, Presentation};
 use bookwall_viewer::cli::Cli;
 use bookwall_viewer::input_settings::InputSettings;
 use bookwall_viewer::library::{
-    Connection, FeedState, Layout, LibraryInput, LibraryWindow, ServerForm,
+    Connection, FeedState, Layout, LibraryInput, LibraryWindow, PickerState, ServerForm,
 };
 use bookwall_viewer::reader::{BookOrigin, ReaderInput, ReaderWindow, SettingChange};
 use clap::Parser;
@@ -171,6 +171,27 @@ impl AppRobot {
         self
     }
 
+    /// Waits until the only reader window open reads the book called
+    /// `title`: the file name of a local book.
+    pub fn await_reading(&self, title: &str) -> ReaderRobot {
+        wait_until(&format!("the only reader open reads {title}"), || {
+            self.app.with_readers(|readers| match readers {
+                [reader] => reader.model().origin().title() == title,
+                _ => false,
+            })
+        });
+        self.reader(0)
+    }
+
+    /// Waits until the progress on its way to servers has arrived.
+    pub fn await_sync(&self) -> &Self {
+        assert!(
+            self.app.wait_for_sync(WAIT_LIMIT),
+            "progress is still on its way to a server"
+        );
+        self
+    }
+
     pub fn assert_reader_count(&self, count: usize) -> &Self {
         let actual = self.app.with_readers(<[_]>::len);
         assert_eq!(actual, count, "open reader windows");
@@ -254,6 +275,19 @@ impl ReaderRobot {
         });
         assert_eq!(actual, (id.to_owned(), title.to_owned()));
         self
+    }
+
+    /// The messages shown to the user so far, oldest first.
+    pub fn notices(&self) -> Vec<String> {
+        self.inspect(|reader| reader.notices().to_vec())
+    }
+
+    /// Waits until `count` messages have been shown to the user and returns them.
+    pub fn await_notices(&self, count: usize) -> Vec<String> {
+        wait_until(&format!("{count} notices are shown"), || {
+            self.notices().len() >= count
+        });
+        self.notices()
     }
 
     /// Asserts the current page, counted from 0, and the number of pages.
@@ -597,6 +631,34 @@ impl LibraryRobot<'_> {
                 Some(FeedState::Failed(reason)) => Some(reason.clone()),
                 _ => None,
             }
+        })
+    }
+
+    /// Waits for the collections a book can be added to and returns their names.
+    pub fn await_collections(&self) -> Vec<String> {
+        let loaded = || {
+            self.inspect(|library| match library.picker()?.state() {
+                PickerState::Loaded(collections) => {
+                    let titles = collections
+                        .iter()
+                        .map(|collection| collection.title.clone());
+                    Some(titles.collect::<Vec<_>>())
+                }
+                PickerState::Loading | PickerState::Failed(_) => None,
+            })
+        };
+        wait_until("the collections are listed", || loaded().is_some());
+        loaded().unwrap_or_default()
+    }
+
+    /// The position in its feed of the entry called `title` of the feed on top.
+    pub fn entry(&self, title: &str) -> usize {
+        self.inspect(|library| {
+            let browsing = library.browsing().expect("a catalog is open");
+            let page = browsing.pages().last().expect("a feed is open");
+            let entries = page.entries();
+            let found = entries.iter().find(|(_, entry)| entry.title() == title);
+            found.unwrap_or_else(|| panic!("no entry called {title}")).0
         })
     }
 

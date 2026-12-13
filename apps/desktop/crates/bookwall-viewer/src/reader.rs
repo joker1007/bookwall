@@ -17,4 +17,4 @@ mod window;
 
 pub use epub::{EpubReader, EpubSettingChange};
 pub use origin::{BookOrigin, RemoteBook, RemoteOpen};
-pub use window::{ReaderInit, ReaderInput, ReaderWindow, SettingChange, SettingKind};
+pub use window::{ReaderInit, ReaderInput, ReaderOutput, ReaderWindow, SettingChange, SettingKind};

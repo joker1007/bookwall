@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use bookwall_core::catalog::Catalog;
 use bookwall_core::disk_cache::DiskCache;
+use bookwall_core::epub::EpubPosition;
 use bookwall_core::opds::Book;
 use bookwall_core::remote::{Remote, RemoteError};
-use bookwall_core::server::ServerId;
-use bookwall_core::server::{Auth, CertificatePolicy, ServerProfile};
+use bookwall_core::server::{Auth, CertificatePolicy, Server, ServerId, ServerProfile};
 use bookwall_core::source::PageSource;
+use bookwall_core::sync::{Progress, ProgressPusher, ProgressSync, ServerProgress, SyncActivity};
 use bookwall_test_support::{Request, Response, TestServer};
 use tempfile::TempDir;
 use url::Url;
@@ -290,4 +291,110 @@ fn a_book_file_is_downloaded_once() {
         "the server has no such file"
     );
     assert_eq!(catalog.cache().size(), 7, "a failed download keeps nothing");
+}
+
+const ONE_BOOK_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Recent</title><id>urn:bookwall:recent</id>
+  <entry><title>Novel</title><id>urn:bookwall:book:5</id>
+    <link rel="http://opds-spec.org/acquisition" href="/opds/books/5/file.epub" type="application/epub+zip"/></entry>
+</feed>"#;
+
+/// Bodies sent to `target` with `method`, oldest first.
+fn sent(server: &TestServer, method: &str, target: &str) -> Vec<String> {
+    let requests = server.requests();
+    let matching = requests
+        .iter()
+        .filter(|request| request.method == method && request.target == target);
+    matching
+        .map(|request| String::from_utf8_lossy(&request.body).into_owned())
+        .collect()
+}
+
+fn json(body: &str) -> serde_json::Value {
+    serde_json::from_str(body).expect("a JSON document")
+}
+
+#[test]
+fn progress_is_sent_to_and_read_from_the_server() {
+    let server = TestServer::http(|request| match request.target.as_str() {
+        "/opds/recent" => Response::feed(ONE_BOOK_FEED),
+        "/opds/books/5/progress" => Response::new(
+            "application/json",
+            r#"{"current_page":4,"last_read_at":null,"epub_cfi":"epubcfi(/6/4)","progress_fraction":0.25}"#,
+        ),
+        _ => Response::status(404),
+    });
+    let cache = TempDir::new().expect("tempdir");
+    let catalog = catalog(&server, &cache);
+    let feed = catalog.feed(&url(&server, "/opds/recent")).expect("served");
+    let book = feed.books().next().expect("a book");
+    let mut known = Server {
+        id: ServerId::new(7),
+        profile: profile(&server, Auth::None, CertificatePolicy::Verify),
+        progress_sync: None,
+    };
+    assert!(ProgressSync::for_book(Arc::clone(&catalog), &known, book).is_none());
+    known.progress_sync = Some("/opds/books/{bookId}/progress".to_owned());
+    let sync = ProgressSync::for_book(Arc::clone(&catalog), &known, book).expect("syncs");
+
+    let position = EpubPosition {
+        cfi: "epubcfi(/6/8)".to_owned(),
+        fraction: 0.5,
+    };
+    assert_eq!(
+        sync.pull().expect("answered"),
+        ServerProgress {
+            page: Some(4),
+            epub: Some(EpubPosition {
+                cfi: "epubcfi(/6/4)".to_owned(),
+                fraction: 0.25,
+            }),
+        }
+    );
+    sync.push(&Progress::Page(9)).expect("accepted");
+    sync.push(&Progress::Epub(position)).expect("accepted");
+    let bodies = sent(&server, "PUT", "/opds/books/5/progress");
+    assert_eq!(json(&bodies[0]), serde_json::json!({"current_page": 9}));
+    assert_eq!(
+        json(&bodies[1]),
+        serde_json::json!({"epub_cfi": "epubcfi(/6/8)", "progress_fraction": 0.5})
+    );
+
+    let activity = Arc::new(SyncActivity::default());
+    let pusher = ProgressPusher::new(sync, Arc::clone(&activity));
+    for page in 10..20 {
+        pusher.push(Progress::Page(page));
+    }
+    assert!(activity.wait_idle(std::time::Duration::from_secs(10)));
+    let bodies = sent(&server, "PUT", "/opds/books/5/progress");
+    let last = bodies.last().expect("something was sent");
+    assert_eq!(json(last), serde_json::json!({"current_page": 19}));
+}
+
+#[test]
+fn books_are_added_to_favorites_and_collections() {
+    let server = TestServer::http(|request| match request.target.as_str() {
+        "/opds/favorites" | "/opds/collections/3/books" => Response::status(204),
+        _ => Response::status(404),
+    });
+    let cache = TempDir::new().expect("tempdir");
+    let catalog = catalog(&server, &cache);
+
+    catalog
+        .add_favorites(&url(&server, "/opds/favorites"), &[5, 6])
+        .expect("accepted");
+    catalog
+        .add_to_collection(&url(&server, "/opds/collections/3"), &[5])
+        .expect("accepted");
+    let missing = catalog.add_to_collection(&url(&server, "/opds/collections/9"), &[5]);
+    assert!(
+        matches!(missing, Err(RemoteError::Status(404))),
+        "{missing:?}"
+    );
+
+    let favorites = sent(&server, "POST", "/opds/favorites");
+    assert_eq!(json(&favorites[0]), serde_json::json!({"book_ids": [5, 6]}));
+    let members = sent(&server, "POST", "/opds/collections/3/books");
+    assert_eq!(json(&members[0]), serde_json::json!({"book_ids": [5]}));
 }

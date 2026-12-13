@@ -133,6 +133,56 @@ impl Browsing {
     }
 }
 
+/// A collection of a server that books can be added to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Collection {
+    pub title: String,
+    /// The collection's feed.
+    pub url: Url,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickerState {
+    Loading,
+    Loaded(Vec<Collection>),
+    Failed(String),
+}
+
+/// Choosing the collection a book is added to.
+#[derive(Debug)]
+pub struct CollectionPicker {
+    /// The number in the book's id.
+    pub(super) book: i64,
+    pub(super) title: String,
+    pub(super) state: PickerState,
+}
+
+impl CollectionPicker {
+    /// The title of the book being added.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    #[must_use]
+    pub fn state(&self) -> &PickerState {
+        &self.state
+    }
+}
+
+/// Lists the collections of the feed at `url`.
+pub(super) fn fetch_collections(catalog: &Catalog, url: &Url) -> Result<Vec<Collection>, String> {
+    let feed = catalog.feed(url).map_err(|error| describe_remote(&error))?;
+    let collections = feed.entries.iter().filter_map(|entry| match entry {
+        Entry::Navigation(navigation) => Some(Collection {
+            title: navigation.title.clone(),
+            url: url.join(&navigation.href).ok()?,
+        }),
+        Entry::Book(_) => None,
+    });
+    Ok(collections.collect())
+}
+
 /// Decoded covers by URL, and which are on their way or cannot be had.
 #[derive(Debug)]
 pub struct Covers {

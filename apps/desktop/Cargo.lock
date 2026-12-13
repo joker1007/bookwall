@@ -273,6 +273,7 @@ dependencies = [
  "include_dir",
  "oo7",
  "relm4",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
