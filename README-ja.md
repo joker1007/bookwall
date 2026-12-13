@@ -190,7 +190,7 @@ bookwall/
 ├── client/               # Vite + React + TS SPA。README は client/README.md
 └── apps/
     ├── android/          # Android OPDS リーダーアプリ。README は apps/android/README.md
-    ├── desktop/          # Linux デスクトップビューア。README は apps/desktop/README.md
+    ├── desktop/          # Linux デスクトップビューア。README は apps/desktop/README-ja.md
     └── shared/           # Android とデスクトップで共有する foliate-js リーダー
 ```
 

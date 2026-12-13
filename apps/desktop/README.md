@@ -1,106 +1,97 @@
 # Bookwall Desktop
 
-Linux (Wayland) 向けのネイティブビューア。Bookwall サーバーの OPDS フィードを参照するほか、ローカルの zip / cbz / epub / pdf / 画像ディレクトリを直接開ける。
+[日本語版 README はこちら / Japanese README](./README-ja.md)
 
-## 技術スタック
+A native viewer for Linux (Wayland). It browses the OPDS feeds of Bookwall servers and opens local zip / cbz / epub / pdf files and image directories directly.
+
+## Stack
 
 - Rust + GTK4 / libadwaita (`relm4`)
-- `crates/bookwall-core`: GTK 非依存のコア (形式判定、ページソース、リーダーロジック、OPDS、永続化)
-- `crates/bookwall-pdf-poppler`: Poppler による PDF 描画 (コアの `PdfRenderer` の実装)
-- `crates/bookwall-viewer`: GTK アプリケーション本体
-- `crates/bookwall-test-support`: テスト用の HTTP / HTTPS サーバー
-- EPUB は Android アプリと共有の foliate-js リーダー (`apps/shared/foliate`) を WebKitGTK 上で動かす。コアの `epub` モジュールがそのプロトコルと状態を持つ
+- `crates/bookwall-core`: the core, independent of GTK (format detection, page sources, reader logic, OPDS, persistence)
+- `crates/bookwall-pdf-poppler`: PDF rendering with Poppler (implements the core's `PdfRenderer`)
+- `crates/bookwall-viewer`: the GTK application
+- `crates/bookwall-test-support`: an HTTP / HTTPS server for tests
+- EPUB runs the foliate-js reader shared with the Android app (`apps/shared/foliate`) on WebKitGTK. The core's `epub` module holds its protocol and state
 
-## ビルド要件
+## Build requirements
 
-- Rust 1.93 以上
-- GTK 4.14 以上 / libadwaita 1.5 以上の開発パッケージ
-- poppler-glib の開発パッケージ (PDF 対応。feature `poppler`)
-- WebKitGTK 6.0 の開発パッケージ (EPUB 対応。feature `webkit`)
+- Rust 1.93 or later
+- Development packages of GTK 4.14 or later and libadwaita 1.5 or later
+- Development package of poppler-glib (PDF support, feature `poppler`)
+- Development package of WebKitGTK 6.0 (EPUB support, feature `webkit`)
 
-サーバーのパスワードは Secret Service (GNOME Keyring、KWallet など) に保存する (feature `keyring`)。
+Server passwords are stored in the Secret Service (GNOME Keyring, KWallet and the like; feature `keyring`).
 
-これらの feature は既定で有効で、`--no-default-features --features webkit` のように個別に外せる。
+These features are on by default and can be left out one by one, as in `--no-default-features --features webkit`.
 
-Poppler は GPL のため、既定の構成でビルドしたバイナリは GPL で配布することになる。
+Poppler is licensed under the GPL, so a binary built with the default features is distributed under the GPL.
 
 ```sh
 cargo build --release
-cargo test       # UI テストは Wayland ディスプレイが必要 (ウィンドウは表示しない)
-cargo test -p bookwall-viewer --test keyring -- --ignored   # 実際のキーリングに書き込む
+cargo test       # UI tests need a Wayland display (no window is shown)
+cargo test -p bookwall-viewer --test keyring -- --ignored   # writes to the real keyring
 cargo clippy --all-targets -- -D warnings
 ```
 
-## インストール
+## Install
 
 ```sh
-make install                    # ~/.local にバイナリ、デスクトップエントリ、アイコンを置く
+make install                    # binary, desktop entry and icon into ~/.local
 make install PREFIX=/usr/local
 make uninstall
 ```
 
-デスクトップエントリは cbz / zip / epub / pdf、画像、ディレクトリに関連付けるので、ファイルマネージャーの「このアプリで開く」から開ける。
+The desktop entry is associated with cbz / zip / epub / pdf files, images and directories, so they can be opened from the file manager's "Open With".
 
-## 使い方
+## Usage
 
 ```sh
-bookwall-viewer                          # ライブラリウィンドウ
-bookwall-viewer book.cbz other.epub      # 各パスをリーダーで直接開く
+bookwall-viewer                          # the library window
+bookwall-viewer book.cbz other.epub      # open each path in a reader
 bookwall-viewer --page 12 --fullscreen book.pdf
-bookwall-viewer scans/003.png            # 画像のあるディレクトリを 003.png から開く
-bookwall-viewer scans/                   # ディレクトリ直下の画像をページとして開く
+bookwall-viewer scans/003.png            # open the image's directory, starting at 003.png
+bookwall-viewer scans/                   # open the images of a directory as pages
 ```
 
-起動済みのインスタンスがある場合、新しいウィンドウはそのプロセスで開く。
+When an instance is already running, new windows open in that process.
 
-## サーバー
+## Servers
 
-ライブラリウィンドウから OPDS サーバーを登録する。認証は Basic 認証と API トークン (Bearer) に対応し、自己署名証明書はサーバーごとに許可できる。許可と認証情報はそのサーバーのホストとポートにだけ適用され、フィードが指す別ホストには使わない。
+OPDS servers are registered from the library window. Basic authentication and API tokens (Bearer) are supported, and self-signed certificates can be allowed per server. The allowance and the credentials apply only to that server's host and port, never to other hosts a feed links to.
 
-登録したサーバーを開くとカタログを辿れる。グリッド表示とリスト表示を切り替えられ、並び替えとフィードが提供する絞り込みに対応する。ページ単位で配信される書籍 (OPDS-PSE) はページを順次取得して読み、EPUB はダウンロードしてから開く。取得したページ、表紙、EPUB はディスクにキャッシュし、上限 (2 GiB) を超えると古いものから削除する。
+Opening a registered server browses its catalog, in a grid or a list, with sorting and the filters the feed offers. Books streamed page by page (OPDS-PSE) are read as their pages are fetched; EPUBs are downloaded first. Fetched pages, covers and EPUBs are cached on disk, and the oldest are removed once the cache exceeds its limit (2 GiB).
 
-Bookwall サーバーとは読書位置 (ページ、EPUB は CFI) を同期する。開くときはこの端末とサーバーのうち先まで読んだ位置から再開し、読み進めるとサーバーへ送る。書籍を右クリックするとお気に入りやコレクションに追加できる。
+Reading positions (the page, or the CFI of an EPUB) sync with a Bookwall server. A book resumes from wherever it was read furthest, on this machine or on the server, and the position is sent to the server as you read. Right-clicking a book adds it to the favorites or to a collection.
 
-最後のページからさらに進むと次の本を開く。サーバーの書籍はフィードの並び順で次の本、ローカルの書籍は同じディレクトリの次の本になる。
+Going on past the last page opens the next book: the next one in the feed's order for a server's book, the next one in the same directory for a local book.
 
-## データの保存先
+## Where data is kept
 
-- 読書位置、書籍ごとの設定、EPUB の表示設定、登録したサーバー: `$XDG_DATA_HOME/bookwall/bookwall.db` (SQLite)
-- サーバーから取得したページ、表紙、EPUB のキャッシュ: `$XDG_CACHE_HOME/bookwall/remote`
-- サーバーのパスワードとトークン: デスクトップのキーリング。キーリングを使えない環境では起動中だけ保持する
-- クリック操作とキー割り当て: `$XDG_CONFIG_HOME/bookwall/config.toml`
+- Reading positions, per-book settings, EPUB display settings and registered servers: `$XDG_DATA_HOME/bookwall/bookwall.db` (SQLite)
+- The cache of pages, covers and EPUBs fetched from servers: `$XDG_CACHE_HOME/bookwall/remote`
+- Server passwords and tokens: the desktop keyring. Where no keyring is available they are kept only while the viewer runs
+- Click zones and key bindings: `$XDG_CONFIG_HOME/bookwall/config.toml`
 
-## 設定ファイル
+## Configuration file
 
 ```toml
-# 左右のクリック領域の動作。左→右読みでの配置で書き、右→左読みでは左右が入れ替わる。
+# What the left and right click zones do, written for left-to-right reading;
+# the sides swap for right-to-left reading.
 # none / toggle-menu / previous / next / previous-single / next-single /
 # previous-continuous / next-continuous
 [click_zones]
 left = "previous"
 right = "next"
 
-# アクションごとのキー (GTK のアクセラレータ表記)。書いたアクションだけ既定値を置き換える。
+# Keys per action (GTK accelerator syntax). Only the actions listed replace their defaults.
 [keys]
 next-page = ["space", "j"]
 toggle-fullscreen = "F11"
-show-thumbnails = []          # 割り当てなし
+show-thumbnails = []          # no key
 ```
 
-クリック領域はリーダーの設定パネルからも変更できる。キーを割り当てられるアクション名と既定値は `crates/bookwall-viewer/src/app.rs` の `DEFAULT_ACCELS` を参照。
+Click zones can also be changed in the reader's settings panel. The actions that take keys and their defaults are listed in `DEFAULT_ACCELS` in `crates/bookwall-viewer/src/app.rs`.
 
-## テスト方針
+## Testing
 
-コアは単体テスト、UI は Robot パターン (`crates/bookwall-viewer/tests/robot`) で検証する。Robot は GAction とコンポーネントの状態を通してアプリを操作し、ウィンドウを画面に出さずに動く。
-
-## 実装フェーズ
-
-- Phase 1: workspace 基盤、CLI、ウィンドウ管理、CI、Robot テスト基盤 ✅
-- Phase 2: ローカル画像リーダー (zip / cbz / 画像ディレクトリ / 単体画像)、キー・マウス操作、ページ先読みキャッシュ、書籍ごとの位置と設定の保存 ✅
-- Phase 3: 見開き・オフセット調整、表示モード (全体 / 高さ合わせ / 横長分割)、ズーム、ページスライダーとプレビュー、サムネイル一覧、クリック領域とキー割り当てのカスタマイズ ✅
-- Phase 4: ローカル PDF (ページ描画、目次ジャンプ) ✅
-- Phase 5: ローカル EPUB (配色・文字サイズ・縦書き/横書きの設定、目次、位置の保存) ✅
-- Phase 6: サーバーの登録・編集・削除と接続テスト、OPDS クライアント ✅
-- Phase 7: カタログの参照 (グリッド / リスト、並び替え、絞り込み、サーバー側の進捗表示)、PSE ストリーミングリーダー、ディスクキャッシュ ✅
-- Phase 8: 読書位置の同期、お気に入りとコレクションへの追加、次の本への巻送り ✅
-- Phase 9: デスクトップエントリとアイコン、インストール手順 ✅
+The core is covered by unit tests and the UI by tests in the Robot pattern (`crates/bookwall-viewer/tests/robot`). The robot drives the application through GActions and component state, without putting a window on screen.
