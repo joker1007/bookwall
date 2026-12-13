@@ -93,7 +93,7 @@ show-thumbnails = []          # 割り当てなし
 size_gib = 10
 ```
 
-クリック領域はリーダーの設定パネルからも変更できる。キーを割り当てられるアクション名と既定値は `crates/bookwall-viewer/src/app.rs` の `DEFAULT_ACCELS` を参照。
+クリック領域はリーダーの設定パネルからも変更できる。ヘッダーバーのキーボードのボタンか Ctrl+? で、いま有効なショートカットの一覧を表示できる。キーを割り当てられるアクション名と既定値は `crates/bookwall-viewer/src/app.rs` の `DEFAULT_ACCELS` を参照。
 
 ## テスト方針
 

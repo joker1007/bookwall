@@ -38,10 +38,11 @@ const REMOTE_CACHE_DIR: &str = "remote";
 const SYNC_GRACE: Duration = Duration::from_secs(5);
 
 /// Keyboard shortcuts of the application and window actions.
-const DEFAULT_ACCELS: [(&str, &[&str]); 32] = [
+const DEFAULT_ACCELS: [(&str, &[&str]); 33] = [
     ("app.open-file", &["<Control>o"]),
     ("app.open-folder", &["<Control><Shift>o"]),
     ("app.quit", &["<Control>q"]),
+    ("app.show-shortcuts", &["<Control>question"]),
     ("window.close", &["<Control>w"]),
     ("win.add-server", &["<Control>n"]),
     ("win.show-sidebar", &["F9"]),
@@ -537,6 +538,13 @@ impl App {
                 }
             })
             .build();
+        let show_shortcuts = gio::ActionEntry::builder("show-shortcuts")
+            .activate(|gtk_app: &adw::Application, _, _| {
+                if let Some(window) = gtk_app.active_window() {
+                    crate::shortcuts::present(gtk_app, &window);
+                }
+            })
+            .build();
         let quit = gio::ActionEntry::builder("quit")
             .activate(|gtk_app: &adw::Application, _, _| {
                 // Closing lets each window save its state first.
@@ -549,7 +557,7 @@ impl App {
                 }
             })
             .build();
-        gtk_app.add_action_entries([open_file, open_folder, show_library, quit]);
+        gtk_app.add_action_entries([open_file, open_folder, show_library, show_shortcuts, quit]);
 
         self.install_accels();
     }
@@ -648,5 +656,18 @@ impl Inner {
                 action(&inner);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DEFAULT_ACCELS;
+    use crate::shortcuts::title_of;
+
+    #[test]
+    fn every_action_with_keys_is_in_the_list_of_shortcuts() {
+        for (action, _) in DEFAULT_ACCELS {
+            assert!(title_of(action).is_some(), "{action} is not listed");
+        }
     }
 }

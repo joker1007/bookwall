@@ -325,6 +325,7 @@ impl Component for ReaderWindow {
         window.set_title(Some(&name));
         let title = adw::WindowTitle::new(&name, "");
         let header = adw::HeaderBar::builder().title_widget(&title).build();
+        header.pack_end(&crate::shortcuts::shortcuts_button());
         // The bars are drawn over the page, so showing them does not resize it.
         let toolbar = adw::ToolbarView::builder()
             .extend_content_to_top_edge(true)

@@ -657,6 +657,7 @@ impl Component for LibraryWindow {
             .tooltip_text("フォルダを開く")
             .action_name("app.open-folder")
             .build();
+        header.pack_end(&crate::shortcuts::shortcuts_button());
         header.pack_end(&open_dir);
         header.pack_end(&open);
 

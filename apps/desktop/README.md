@@ -94,7 +94,7 @@ show-thumbnails = []          # no key
 size_gib = 10
 ```
 
-Click zones can also be changed in the reader's settings panel. The actions that take keys and their defaults are listed in `DEFAULT_ACCELS` in `crates/bookwall-viewer/src/app.rs`.
+Click zones can also be changed in the reader's settings panel. The keyboard button in the header bars, or Ctrl+?, lists the shortcuts in use. The actions that take keys and their defaults are listed in `DEFAULT_ACCELS` in `crates/bookwall-viewer/src/app.rs`.
 
 ## Testing
 

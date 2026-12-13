@@ -80,6 +80,9 @@ fn shortcuts_come_from_the_configuration() {
             .assert_shortcuts("win.toggle-menu", &[])
             .assert_shortcuts("app.quit", &["<Control>x"])
             .assert_shortcuts("win.previous-page", &["BackSpace", "Page_Up", "Up"]);
+        assert_eq!(app.listed_keys("win.next-page"), ["j"]);
+        assert!(app.listed_keys("win.toggle-menu").is_empty());
+        assert_eq!(app.listed_keys("app.show-shortcuts"), ["<Control>question"]);
     });
 }
 

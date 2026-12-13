@@ -152,6 +152,16 @@ impl AppRobot {
     }
 
     /// Asserts the keyboard shortcuts of an action, named with its scope.
+    /// The keys the list of shortcuts shows for `action`.
+    pub fn listed_keys(&self, action: &str) -> Vec<String> {
+        let groups = bookwall_viewer::shortcuts::current(&self.gtk_app);
+        let mut shortcuts = groups.into_iter().flat_map(|group| group.shortcuts);
+        let shortcut = shortcuts.find(|shortcut| shortcut.action == action);
+        shortcut
+            .unwrap_or_else(|| panic!("{action} is not listed"))
+            .keys
+    }
+
     pub fn assert_shortcuts(&self, action: &str, keys: &[&str]) -> &Self {
         let actual = self.gtk_app.accels_for_action(action);
         assert_eq!(actual, keys, "shortcuts of {action}");
