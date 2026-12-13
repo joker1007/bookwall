@@ -119,13 +119,35 @@ impl Index {
         }
     }
 
-    /// The least recently used entry other than `keep`.
-    fn oldest(&self, keep: &Path) -> Option<PathBuf> {
-        self.entries
+    /// Forgets the least recently used entries until the rest fits
+    /// `capacity`, and returns them. The entry at `keep` stays, even when
+    /// it alone is too large.
+    fn shed(&mut self, capacity: u64, keep: &Path) -> Vec<PathBuf> {
+        let Some(mut excess) = self
+            .total
+            .checked_sub(capacity)
+            .filter(|excess| *excess > 0)
+        else {
+            return Vec::new();
+        };
+        let mut by_use: Vec<(&PathBuf, &Entry)> = self
+            .entries
             .iter()
             .filter(|(path, _)| path.as_path() != keep)
-            .min_by_key(|(_, entry)| entry.used)
-            .map(|(path, _)| path.clone())
+            .collect();
+        by_use.sort_unstable_by_key(|(_, entry)| entry.used);
+        let mut shed = Vec::new();
+        for (path, entry) in by_use {
+            if excess == 0 {
+                break;
+            }
+            excess = excess.saturating_sub(entry.size);
+            shed.push(path.clone());
+        }
+        for path in &shed {
+            self.remove(path);
+        }
+        shed
     }
 }
 
@@ -159,7 +181,8 @@ impl DiskCache {
             capacity,
             index: Mutex::new(index),
         };
-        cache.evict(&mut cache.index(), Path::new(""));
+        let shed = cache.index().shed(capacity, Path::new(""));
+        cache.delete(shed);
         Ok(cache)
     }
 
@@ -225,9 +248,12 @@ impl DiskCache {
         let size = temporary.as_file().metadata()?.len();
         temporary.persist(&path).map_err(|error| error.error)?;
 
-        let mut index = self.index();
-        index.insert(relative.clone(), size);
-        self.evict(&mut index, &relative);
+        let shed = {
+            let mut index = self.index();
+            index.insert(relative.clone(), size);
+            index.shed(self.capacity, &relative)
+        };
+        self.delete(shed);
         Ok(path)
     }
 
@@ -254,15 +280,15 @@ impl DiskCache {
         self.index().total
     }
 
-    /// Deletes the least recently used entries until the cache fits its
-    /// capacity. The entry at `keep` stays, even when it alone is too large.
-    fn evict(&self, index: &mut Index, keep: &Path) {
-        while index.total > self.capacity {
-            let Some(oldest) = index.oldest(keep) else {
-                break;
-            };
-            index.remove(&oldest);
-            let _ = fs::remove_file(self.root.join(&oldest));
+    /// Deletes the files of entries the index has forgotten. The index is
+    /// free between files, so readers are not held up by a large clean-up.
+    fn delete(&self, paths: Vec<PathBuf>) {
+        for path in paths {
+            let index = self.index();
+            // The entry may have been written again since it was forgotten.
+            if !index.entries.contains_key(&path) {
+                let _ = fs::remove_file(self.root.join(&path));
+            }
         }
     }
 }
@@ -356,6 +382,25 @@ mod tests {
         cache.put(&page(3), &[0; 64]).expect("kept");
         assert_eq!(cache.size(), 64);
         assert!(cache.path(&page(3)).is_some_and(|path| path.is_file()));
+    }
+
+    #[test]
+    fn a_large_entry_makes_room_by_dropping_many_at_once() {
+        let dir = TempDir::new().expect("tempdir");
+        let cache = DiskCache::open(dir.path(), 100).expect("cache");
+        for index in 0..20 {
+            cache.put(&page(index), b"aaaaa").expect("kept");
+        }
+        assert!(cache.get(&page(3)).is_some(), "page 3 is used again");
+        cache.put(&page(99), &[0; 80]).expect("kept");
+
+        let kept: Vec<usize> = (0..20)
+            .filter(|index| cache.path(&page(*index)).is_some_and(|path| path.is_file()))
+            .collect();
+        assert_eq!(kept, [3, 17, 18, 19], "the pages used last stay");
+        assert_eq!(cache.size(), 100);
+        let files = fs::read_dir(dir.path().join("1/urn%3abookwall%3abook%3a42"));
+        assert_eq!(files.expect("the book's directory").count(), 5);
     }
 
     #[test]
