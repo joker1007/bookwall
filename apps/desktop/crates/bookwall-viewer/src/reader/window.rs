@@ -21,7 +21,7 @@ use super::epub::{EpubBook, EpubReader, EpubSettingChange, EpubWidgets};
 use super::input;
 use super::origin::BookOrigin;
 use super::page_view::PageView;
-use super::pages::{PageLoaded, Pages};
+use super::pages::{PageLoaded, Pages, TextSelected};
 use super::progress::page_saver;
 use super::settings_panel::SettingsPanel;
 use super::thumbnail_grid::ThumbnailGrid;
@@ -139,17 +139,26 @@ pub enum ReaderInput {
         anchor: Option<(f32, f32)>,
     },
     ZoomReset,
-    /// The pointer dragged the page by this distance.
+    /// The pointer was dragged from one point of the view to another, the
+    /// last step of which covered this distance. It selects text where the
+    /// book has some and moves the page where it has none.
     Drag {
+        from: (f32, f32),
+        to: (f32, f32),
+        dx: f32,
+        dy: f32,
+    },
+    /// The page was dragged by this distance.
+    Pan {
         dx: f32,
         dy: f32,
     },
     ToggleThumbnails,
-    /// An entry of the table of contents was picked, by its position.
     /// Show or hide the table of contents beside the book.
     ToggleToc,
     /// Put the selected text on the clipboard.
     CopySelection,
+    /// An entry of the table of contents was picked, by its position.
     OpenTocEntry(usize),
     /// A page was picked in the thumbnail grid.
     SelectThumbnail(usize),
@@ -169,6 +178,7 @@ pub enum ReaderInput {
 #[derive(Debug)]
 pub enum ReaderCommand {
     Page(PageLoaded),
+    TextSelected(TextSelected),
     Thumbnail(ThumbnailLoaded),
 }
 
@@ -214,6 +224,11 @@ impl ReaderWindow {
     #[must_use]
     pub fn notices(&self) -> &[String] {
         &self.notices
+    }
+
+    #[must_use]
+    pub fn selected_text(&self) -> Option<&str> {
+        self.pages.as_ref().and_then(Pages::selected_text)
     }
 
     #[must_use]
@@ -543,6 +558,11 @@ impl Component for ReaderWindow {
                     pages.request_pages(&sender);
                 }
             }
+            ReaderCommand::TextSelected(selected) => {
+                if let Some(pages) = &mut self.pages {
+                    pages.finish_selection(selected, &sender);
+                }
+            }
             ReaderCommand::Thumbnail(loaded) => {
                 if let Some(thumbnails) = &self.thumbnails {
                     thumbnails.borrow_mut().finish(loaded);
@@ -623,6 +643,10 @@ impl ReaderWindow {
         if let Some(epub) = &self.epub {
             epub.copy_selection();
         }
+        let selected = self.selected_text().filter(|text| !text.is_empty());
+        if let (Some(text), Some(display)) = (selected, gdk::Display::default()) {
+            display.clipboard().set_text(text);
+        }
     }
 
     fn escape(&mut self) {
@@ -647,6 +671,15 @@ impl ReaderWindow {
     fn update_pages(&mut self, input: ReaderInput, sender: &ComponentSender<Self>) -> (bool, bool) {
         let Some(pages) = &mut self.pages else {
             return (false, false);
+        };
+        let input = match input {
+            ReaderInput::Drag { from, to, .. } if pages.has_text() => {
+                pages.select_text(from, to, sender);
+                return (false, false);
+            }
+            // A click that drops a selection does nothing else.
+            ReaderInput::Click(_) if pages.clear_selection() => return (false, false),
+            input => input,
         };
         let session = &mut pages.session;
         let (page, settings) = (session.current_page(), session.settings());
@@ -729,7 +762,7 @@ impl ReaderWindow {
                 session.reset_zoom();
                 Outcome::Moved
             }
-            ReaderInput::Drag { dx, dy } => {
+            ReaderInput::Drag { dx, dy, .. } | ReaderInput::Pan { dx, dy } => {
                 session.drag(dx, dy);
                 Outcome::Moved
             }
@@ -754,7 +787,12 @@ impl ReaderWindow {
         if outcome == Outcome::ToggleMenu {
             self.menu_visible = !self.menu_visible;
         }
+        let session = &pages.session;
         let moved = session.current_page() != page;
+        if moved {
+            pages.clear_selection();
+        }
+        let session = &pages.session;
         if moved || session.settings() != settings {
             pages.save();
         }

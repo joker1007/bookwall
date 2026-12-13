@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use bookwall_core::page::PagePoint;
 use bookwall_core::pdf::{PdfError, PdfRenderer, TocEntry};
 use bookwall_pdf_poppler::PopplerRenderer;
 use cairo::{Context, PdfOutline, PdfSurface};
@@ -135,4 +136,42 @@ fn files_that_are_not_pdfs_are_refused() {
         PopplerRenderer.open(&dir.path().join("missing.pdf")),
         Err(PdfError::Open(_))
     ));
+}
+
+#[test]
+fn the_text_between_two_points_is_selected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("letter.pdf");
+    {
+        let surface = PdfSurface::new(200.0, 300.0, &path).expect("the PDF is writable");
+        let context = Context::new(&surface).expect("a context");
+        context.set_font_size(20.0);
+        context.move_to(20.0, 60.0);
+        context.show_text("Hello World").expect("draws text");
+        context.show_page().expect("a page");
+        context.show_page().expect("a page");
+        surface.finish();
+    }
+    let document = PopplerRenderer.open(&path).expect("opens");
+    let point = |x: f32, y: f32| PagePoint { x, y };
+
+    let whole = document.select_text(0, point(0.0, 0.0), point(1.0, 1.0));
+    let whole = whole.expect("the page has text");
+    assert_eq!(whole.text, "Hello World");
+    assert!(!whole.areas.is_empty());
+    for area in &whole.areas {
+        assert!(area.left >= 0.05 && area.right <= 0.9, "across: {area:?}");
+        assert!(area.top >= 0.1 && area.bottom <= 0.25, "down: {area:?}");
+    }
+
+    let word = document.select_text(0, point(0.1, 0.18), point(0.3, 0.18));
+    assert!(word.is_some_and(|word| "Hello".starts_with(&word.text)));
+    assert_eq!(
+        document.select_text(1, point(0.0, 0.0), point(1.0, 1.0)),
+        None
+    );
+    assert_eq!(
+        document.select_text(9, point(0.0, 0.0), point(1.0, 1.0)),
+        None
+    );
 }

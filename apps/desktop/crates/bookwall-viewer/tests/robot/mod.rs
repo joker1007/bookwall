@@ -381,6 +381,14 @@ impl ReaderRobot {
     }
 
     /// Asserts the titles of the table of contents, each with its nesting depth.
+    /// Waits until the text selected in the book is as `expected` says.
+    pub fn await_selected_text(&self, expected: impl Fn(Option<&str>) -> bool) -> &Self {
+        wait_until("the expected text is selected", || {
+            self.inspect(|reader| expected(reader.selected_text()))
+        });
+        self
+    }
+
     pub fn assert_toc_visible(&self, visible: bool) -> &Self {
         let actual = self.inspect(ReaderWindow::is_toc_visible);
         assert_eq!(actual, visible, "table of contents shown");

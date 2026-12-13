@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bookwall_core::cache::PageCache;
-use bookwall_core::page::PageImage;
-use bookwall_core::reader::{ReaderSession, Size, prefetch_order};
+use bookwall_core::page::{PageImage, PagePoint, TextSelection};
+use bookwall_core::reader::{Placement, ReaderSession, Size, prefetch_order};
 use bookwall_core::source::PageSource;
 use bookwall_core::store::SavedReaderState;
 use relm4::ComponentSender;
@@ -40,6 +40,22 @@ enum LoadOutcome {
     Skipped,
 }
 
+/// The text between two points of a page, found on a worker thread.
+#[derive(Debug)]
+pub struct TextSelected {
+    page: usize,
+    /// Which selection this was found for: an older one has been dropped since.
+    round: u64,
+    selection: Option<TextSelection>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SelectionRequest {
+    page: usize,
+    from: PagePoint,
+    to: PagePoint,
+}
+
 pub(super) struct Pages {
     pub(super) session: ReaderSession,
     source: Arc<dyn PageSource>,
@@ -51,6 +67,13 @@ pub(super) struct Pages {
     /// The current page, shared with workers so they can skip stale requests.
     focus: Arc<AtomicUsize>,
     saver: Rc<ProgressSaver>,
+    /// The text selected, and the page it is on.
+    selection: Option<(usize, TextSelection)>,
+    selection_round: u64,
+    /// Whether a worker is looking for the text between two points.
+    selecting: bool,
+    /// What to look for once it is done: only the latest request matters.
+    queued_selection: Option<SelectionRequest>,
 }
 
 impl std::fmt::Debug for Pages {
@@ -76,7 +99,91 @@ impl Pages {
             pending: HashSet::new(),
             failed: HashMap::new(),
             saver,
+            selection: None,
+            selection_round: 0,
+            selecting: false,
+            queued_selection: None,
         }
+    }
+
+    pub(super) fn has_text(&self) -> bool {
+        self.source.has_text()
+    }
+
+    pub(super) fn selected_text(&self) -> Option<&str> {
+        self.selection
+            .as_ref()
+            .map(|(_, selection)| selection.text.as_str())
+    }
+
+    /// Selects the text between two points of the view, on the page under
+    /// the first of them.
+    pub(super) fn select_text(
+        &mut self,
+        from: (f32, f32),
+        to: (f32, f32),
+        sender: &ComponentSender<ReaderWindow>,
+    ) {
+        let layout = self.session.layout();
+        let under = layout.iter().find(|placement| {
+            let bounds = placement.bounds;
+            (bounds.x..bounds.x + bounds.width).contains(&from.0)
+                && (bounds.y..bounds.y + bounds.height).contains(&from.1)
+        });
+        let Some(placement) = under else {
+            return;
+        };
+        let request = SelectionRequest {
+            page: placement.page,
+            from: page_point(placement, from),
+            to: page_point(placement, to),
+        };
+        if self.selecting {
+            self.queued_selection = Some(request);
+        } else {
+            self.start_selection(request, sender);
+        }
+    }
+
+    fn start_selection(
+        &mut self,
+        request: SelectionRequest,
+        sender: &ComponentSender<ReaderWindow>,
+    ) {
+        self.selecting = true;
+        let source = Arc::clone(&self.source);
+        let round = self.selection_round;
+        sender.spawn_oneshot_command(move || {
+            let SelectionRequest { page, from, to } = request;
+            ReaderCommand::TextSelected(TextSelected {
+                page,
+                round,
+                selection: source.select_text(page, from, to),
+            })
+        });
+    }
+
+    pub(super) fn finish_selection(
+        &mut self,
+        selected: TextSelected,
+        sender: &ComponentSender<ReaderWindow>,
+    ) {
+        self.selecting = false;
+        if selected.round == self.selection_round {
+            self.selection = selected
+                .selection
+                .map(|selection| (selected.page, selection));
+        }
+        if let Some(request) = self.queued_selection.take() {
+            self.start_selection(request, sender);
+        }
+    }
+
+    /// Drops the selection. Returns whether there was one.
+    pub(super) fn clear_selection(&mut self) -> bool {
+        self.selection_round += 1;
+        self.queued_selection = None;
+        self.selection.take().is_some()
     }
 
     /// Starts loading the pages on screen and around them that are not loaded yet.
@@ -156,7 +263,13 @@ impl Pages {
             .into_iter()
             .filter_map(|placement| {
                 let texture = self.cache.peek(&placement.page)?.clone();
-                Some(PlacedPage { texture, placement })
+                let selected = self.selection.as_ref();
+                let selected = selected.filter(|(page, _)| *page == placement.page);
+                Some(PlacedPage {
+                    texture,
+                    placement,
+                    selected: selected.map_or_else(Vec::new, |(_, text)| text.areas.clone()),
+                })
             })
             .collect()
     }
@@ -179,5 +292,17 @@ impl Pages {
             current_page: self.session.current_page(),
             settings: self.session.settings(),
         });
+    }
+}
+
+/// The point of a page that is drawn at a point of the view, or the nearest
+/// one on the page.
+fn page_point(placement: &Placement, (x, y): (f32, f32)) -> PagePoint {
+    let bounds = placement.bounds;
+    let strip = placement.source_right - placement.source_left;
+    let across = placement.source_left + (x - bounds.x) / bounds.width * strip;
+    PagePoint {
+        x: across.clamp(0.0, 1.0),
+        y: ((y - bounds.y) / bounds.height).clamp(0.0, 1.0),
     }
 }

@@ -6,7 +6,7 @@ mod robot;
 
 use std::fs;
 
-use bookwall_core::reader::{Shown, Slot};
+use bookwall_core::reader::{ClickZone, Shown, Slot};
 use bookwall_viewer::reader::ReaderInput;
 use robot::AppRobot;
 use tempfile::TempDir;
@@ -93,5 +93,36 @@ fn a_file_that_is_not_a_pdf_is_reported() {
             .expect_err("the file cannot be opened");
         assert!(errors[0].contains("fake.pdf"), "errors: {errors:?}");
         app.assert_reader_count(0);
+    });
+}
+
+#[test]
+fn dragging_over_text_selects_it() {
+    let books = TempDir::new().expect("tempdir");
+    fixtures::write_text_pdf(&books.path().join("letter.pdf"));
+    AppRobot::run(move |app| {
+        app.launch(books.path(), &["letter.pdf"]);
+        let drag = |from, to| ReaderInput::Drag {
+            from,
+            to,
+            dx: 0.0,
+            dy: 0.0,
+        };
+        // The page fills the view: 2 pixels a point.
+        app.reader(0)
+            .resize(400, 600)
+            .await_drawn_pages(&[0])
+            .send(drag((30.0, 100.0), (390.0, 110.0)))
+            .await_selected_text(|text| text == Some("Hello World"))
+            .send(drag((30.0, 100.0), (95.0, 110.0)))
+            .await_selected_text(|text| {
+                text.is_some_and(|text| text.len() < 11 && "Hello World".starts_with(text))
+            })
+            .send(ReaderInput::Click(ClickZone::Right))
+            .await_selected_text(|text| text.is_none())
+            .assert_page(0, 2)
+            // Right to left: the left side is forward.
+            .send(ReaderInput::Click(ClickZone::Left))
+            .assert_page(1, 2);
     });
 }

@@ -105,7 +105,12 @@ fn zoom_resets_when_the_page_turns() {
             .await_drawn_pages(&[0])
             .activate("zoom-in")
             .assert_zoomed(true)
-            .send(ReaderInput::Drag { dx: -40.0, dy: 0.0 })
+            .send(ReaderInput::Drag {
+                from: (300.0, 300.0),
+                to: (260.0, 300.0),
+                dx: -40.0,
+                dy: 0.0,
+            })
             .assert_zoomed(true)
             .activate("zoom-reset")
             .assert_zoomed(false)

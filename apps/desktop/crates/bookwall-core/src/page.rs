@@ -103,6 +103,29 @@ impl PageImage {
     }
 }
 
+/// A point on a page, in fractions of its width and height from its top left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PagePoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// A rectangle on a page, in fractions of its width and height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageArea {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// The text of a page between two points, and the areas it covers.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TextSelection {
+    pub text: String,
+    pub areas: Vec<PageArea>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

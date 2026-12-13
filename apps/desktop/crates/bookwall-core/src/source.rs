@@ -12,7 +12,7 @@ pub use archive::ArchiveSource;
 pub use image_dir::ImageDirSource;
 pub use remote::RemotePageSource;
 
-use crate::page::PageImage;
+use crate::page::{PageImage, PagePoint, TextSelection};
 
 /// File extensions (lowercase) treated as page images, as on the server.
 pub const IMAGE_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
@@ -39,6 +39,21 @@ pub trait PageSource: Debug + Send + Sync {
     /// Fails as [`Self::load_page`] does.
     fn load_thumbnail(&self, index: usize, max_side: u32) -> Result<PageImage, PageError> {
         Ok(self.load_page(index)?.into_thumbnail(max_side))
+    }
+
+    /// Whether the pages carry text that can be selected.
+    fn has_text(&self) -> bool {
+        false
+    }
+
+    /// The text of the page at `index` between two points, when it has some.
+    fn select_text(
+        &self,
+        _index: usize,
+        _from: PagePoint,
+        _to: PagePoint,
+    ) -> Option<TextSelection> {
+        None
     }
 
     /// Index of the page called `name`.

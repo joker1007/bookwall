@@ -57,6 +57,21 @@ pub fn write_pdf(path: &Path, pages: usize) {
     surface.finish();
 }
 
+/// Writes a PDF of two pages, 200x300 points, the first of which reads "Hello World".
+pub fn write_text_pdf(path: &Path) {
+    use cairo::{Context, PdfSurface};
+
+    let surface = PdfSurface::new(200.0, 300.0, path).expect("fixture is writable");
+    let context = Context::new(&surface).expect("a cairo context");
+    context.set_font_size(20.0);
+    context.move_to(20.0, 60.0);
+    context.show_text("Hello World").expect("the text is drawn");
+    context.show_page().expect("the page is emitted");
+    context.show_page().expect("the page is emitted");
+    drop(context);
+    surface.finish();
+}
+
 /// Overwrites a page with a landscape image.
 pub fn write_wide_page(path: &Path) {
     let image = RgbImage::from_pixel(64, 16, Rgb([120, 120, 120]));

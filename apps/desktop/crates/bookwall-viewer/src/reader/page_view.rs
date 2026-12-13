@@ -1,5 +1,6 @@
 //! The widget that paints the pages on screen.
 
+use bookwall_core::page::PageArea;
 use bookwall_core::reader::Placement;
 use relm4::gtk::subclass::prelude::*;
 use relm4::gtk::{self, gdk, glib, graphene, gsk, prelude::*};
@@ -9,7 +10,12 @@ use relm4::gtk::{self, gdk, glib, graphene, gsk, prelude::*};
 pub struct PlacedPage {
     pub texture: gdk::Texture,
     pub placement: Placement,
+    /// The areas of the page whose text is selected.
+    pub selected: Vec<PageArea>,
 }
+
+/// The tint over selected text.
+const SELECTION: gdk::RGBA = gdk::RGBA::new(0.21, 0.52, 0.89, 0.35);
 
 mod imp {
     use std::cell::{Cell, RefCell};
@@ -90,6 +96,15 @@ mod imp {
                     gsk::ScalingFilter::Trilinear,
                     &texture_bounds,
                 );
+                for area in &page.selected {
+                    let tinted = graphene::Rect::new(
+                        texture_bounds.x() + area.left * full_width,
+                        bounds.y + area.top * bounds.height,
+                        (area.right - area.left) * full_width,
+                        (area.bottom - area.top) * bounds.height,
+                    );
+                    snapshot.append_color(&SELECTION, &tinted);
+                }
                 snapshot.pop();
             }
             snapshot.pop();

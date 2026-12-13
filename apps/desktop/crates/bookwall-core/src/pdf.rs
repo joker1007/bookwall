@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::page::PageImage;
+use crate::page::{PageImage, PagePoint, TextSelection};
 use crate::source::{PageError, PageSource};
 
 /// Longest side of a rendered page, in pixels: enough for a page that fills
@@ -53,6 +53,16 @@ pub trait PdfDocument: std::fmt::Debug + Send + Sync {
     fn render(&self, index: usize, max_side: u32) -> Result<PageImage, PdfError>;
 
     fn toc(&self) -> &[TocEntry];
+
+    /// The text of a page between two points, when it has some there.
+    fn select_text(
+        &self,
+        _index: usize,
+        _from: PagePoint,
+        _to: PagePoint,
+    ) -> Option<TextSelection> {
+        None
+    }
 }
 
 /// The pages of a PDF as images.
@@ -93,6 +103,14 @@ impl PageSource for PdfPageSource {
 
     fn load_thumbnail(&self, index: usize, max_side: u32) -> Result<PageImage, PageError> {
         self.render(index, max_side)
+    }
+
+    fn has_text(&self) -> bool {
+        true
+    }
+
+    fn select_text(&self, index: usize, from: PagePoint, to: PagePoint) -> Option<TextSelection> {
+        self.document.select_text(index, from, to)
     }
 }
 

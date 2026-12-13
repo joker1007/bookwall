@@ -99,8 +99,9 @@ fn action(
         .build()
 }
 
-/// Clicks in the thirds of the page, dragging to pan, the wheel to turn
-/// pages and Ctrl+wheel to zoom at the pointer.
+/// Clicks in the thirds of the page, dragging to select text or to pan,
+/// dragging with the middle button to pan, the wheel to turn pages and
+/// Ctrl+wheel to zoom at the pointer.
 pub(super) fn install_pointer_input(page_view: &PageView, sender: &ComponentSender<ReaderWindow>) {
     page_view.connect_resized({
         let sender = sender.clone();
@@ -110,11 +111,13 @@ pub(super) fn install_pointer_input(page_view: &PageView, sender: &ComponentSend
     let dragged = Rc::new(Cell::new(false));
     let drag = gtk::GestureDrag::new();
     let last_offset = Rc::new(Cell::new((0.0, 0.0)));
+    let start = Rc::new(Cell::new((0.0, 0.0)));
     drag.connect_drag_begin({
-        let (dragged, last_offset) = (dragged.clone(), last_offset.clone());
-        move |_, _, _| {
+        let (dragged, last_offset, start) = (dragged.clone(), last_offset.clone(), start.clone());
+        move |_, x, y| {
             dragged.set(false);
             last_offset.set((0.0, 0.0));
+            start.set((x, y));
         }
     });
     drag.connect_drag_update({
@@ -125,13 +128,36 @@ pub(super) fn install_pointer_input(page_view: &PageView, sender: &ComponentSend
             }
             dragged.set(true);
             let (last_x, last_y) = last_offset.replace((x, y));
+            let (start_x, start_y) = start.get();
             sender.input(ReaderInput::Drag {
+                from: (start_x as f32, start_y as f32),
+                to: ((start_x + x) as f32, (start_y + y) as f32),
                 dx: (x - last_x) as f32,
                 dy: (y - last_y) as f32,
             });
         }
     });
     page_view.add_controller(drag);
+
+    let pan = gtk::GestureDrag::builder()
+        .button(gdk::BUTTON_MIDDLE)
+        .build();
+    let panned = Rc::new(Cell::new((0.0, 0.0)));
+    pan.connect_drag_begin({
+        let panned = panned.clone();
+        move |_, _, _| panned.set((0.0, 0.0))
+    });
+    pan.connect_drag_update({
+        let sender = sender.clone();
+        move |_, x, y| {
+            let (last_x, last_y) = panned.replace((x, y));
+            sender.input(ReaderInput::Pan {
+                dx: (x - last_x) as f32,
+                dy: (y - last_y) as f32,
+            });
+        }
+    });
+    page_view.add_controller(pan);
 
     let click = gtk::GestureClick::new();
     click.connect_released({

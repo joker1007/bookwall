@@ -7,15 +7,26 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 
-use bookwall_core::page::{PageImage, PixelFormat};
+use bookwall_core::page::{PageArea, PageImage, PagePoint, PixelFormat, TextSelection};
 use bookwall_core::pdf::{PdfDocument, PdfError, TocEntry};
 
 use crate::outline;
 
-struct RenderRequest {
-    index: usize,
-    max_side: u32,
-    reply: mpsc::Sender<Result<PageImage, PdfError>>,
+/// Units per point at which the areas of a selection are measured.
+const AREA_SCALE: f64 = 8.0;
+
+enum Request {
+    Render {
+        index: usize,
+        max_side: u32,
+        reply: mpsc::Sender<Result<PageImage, PdfError>>,
+    },
+    Select {
+        index: usize,
+        from: PagePoint,
+        to: PagePoint,
+        reply: mpsc::Sender<Option<TextSelection>>,
+    },
 }
 
 struct Opened {
@@ -25,14 +36,14 @@ struct Opened {
 
 #[derive(Debug)]
 pub(crate) struct Document {
-    requests: mpsc::Sender<RenderRequest>,
+    requests: mpsc::Sender<Request>,
     page_count: usize,
     toc: Vec<TocEntry>,
 }
 
 impl Document {
     pub(crate) fn open(path: &Path) -> Result<Self, PdfError> {
-        let (requests, inbox) = mpsc::channel::<RenderRequest>();
+        let (requests, inbox) = mpsc::channel::<Request>();
         let (opened, on_opened) = mpsc::channel();
         let path = path.to_owned();
         thread::Builder::new()
@@ -54,8 +65,23 @@ impl Document {
                 }
                 // Ends when the last handle to the document is dropped.
                 for request in inbox {
-                    let image = render(&document, request.index, request.max_side);
-                    let _ = request.reply.send(image);
+                    match request {
+                        Request::Render {
+                            index,
+                            max_side,
+                            reply,
+                        } => {
+                            let _ = reply.send(render(&document, index, max_side));
+                        }
+                        Request::Select {
+                            index,
+                            from,
+                            to,
+                            reply,
+                        } => {
+                            let _ = reply.send(select(&document, index, from, to));
+                        }
+                    }
                 }
             })
             .map_err(|error| PdfError::Open(format!("cannot start a render thread: {error}")))?;
@@ -82,7 +108,7 @@ impl PdfDocument for Document {
             reason: "the render thread stopped".to_owned(),
         };
         let (reply, on_reply) = mpsc::channel();
-        let request = RenderRequest {
+        let request = Request::Render {
             index,
             max_side,
             reply,
@@ -94,6 +120,56 @@ impl PdfDocument for Document {
     fn toc(&self) -> &[TocEntry] {
         &self.toc
     }
+
+    fn select_text(&self, index: usize, from: PagePoint, to: PagePoint) -> Option<TextSelection> {
+        let (reply, on_reply) = mpsc::channel();
+        let request = Request::Select {
+            index,
+            from,
+            to,
+            reply,
+        };
+        self.requests.send(request).ok()?;
+        on_reply.recv().ok()?
+    }
+}
+
+fn select(
+    document: &poppler::Document,
+    index: usize,
+    from: PagePoint,
+    to: PagePoint,
+) -> Option<TextSelection> {
+    let page = document.page(i32::try_from(index).ok()?)?;
+    let (width, height) = page.size();
+    if !(width > 0.0 && height > 0.0) {
+        return None;
+    }
+    let mut between = poppler::Rectangle::new();
+    between.set_x1(f64::from(from.x) * width);
+    between.set_y1(f64::from(from.y) * height);
+    between.set_x2(f64::from(to.x) * width);
+    between.set_y2(f64::from(to.y) * height);
+    let style = poppler::SelectionStyle::Glyph;
+    let text = page.selected_text(style, &mut between)?;
+    if text.is_empty() {
+        return None;
+    }
+    let region = page.selected_region(AREA_SCALE, style, &mut between)?;
+    let fraction = |units: i32, side: f64| (f64::from(units) / AREA_SCALE / side) as f32;
+    let areas = (0..region.num_rectangles()).map(|position| {
+        let area = region.rectangle(position);
+        PageArea {
+            left: fraction(area.x(), width),
+            top: fraction(area.y(), height),
+            right: fraction(area.x() + area.width(), width),
+            bottom: fraction(area.y() + area.height(), height),
+        }
+    });
+    Some(TextSelection {
+        text: text.to_string(),
+        areas: areas.collect(),
+    })
 }
 
 fn open_document(path: &Path) -> Result<poppler::Document, PdfError> {
