@@ -4,6 +4,8 @@ module Opds
   class FeedsController < BaseController
     RECENT_READS_LIMIT = 20
 
+    before_action :serve_cached_feed
+
     def root
       helpers = view_context_helpers
       xml = Opds::FeedBuilder.navigation(
