@@ -80,6 +80,13 @@ impl FeedProgress {
     }
 }
 
+/// Where the progress of the books of `feed`, fetched from `url`, is given,
+/// when the server gives it apart from the feed.
+#[must_use]
+pub fn progress_url(url: &Url, feed: &Feed) -> Option<Url> {
+    url.join(feed.links.progress.as_deref()?).ok()
+}
+
 /// A server being browsed: its connection and what is kept of it on disk.
 #[derive(Debug)]
 pub struct Catalog {
@@ -171,38 +178,28 @@ impl Catalog {
                 }
             }
         }
-        match self.feed_progress(url, &feed) {
-            Ok(Some(progress)) => progress.apply(&mut feed),
-            Ok(None) => {}
-            Err(error) => tracing::warn!(%error, %url, "cannot fetch the progress of a feed"),
+        if let Some(progress_url) = progress_url(url, &feed) {
+            match self.feed_progress(&progress_url) {
+                Ok(progress) => progress.apply(&mut feed),
+                Err(error) => tracing::warn!(%error, %url, "cannot fetch the progress of a feed"),
+            }
         }
         Ok(feed)
     }
 
-    /// The reading progress of the books of `feed`, fetched from `url`, when
-    /// the server gives it apart from the feed.
+    /// The reading progress of a feed's books, from where the feed links to it.
     ///
     /// # Errors
     ///
     /// Fails when the progress cannot be fetched or read.
-    pub fn feed_progress(
-        &self,
-        url: &Url,
-        feed: &Feed,
-    ) -> Result<Option<FeedProgress>, RemoteError> {
-        let Some(href) = feed.links.progress.as_deref() else {
-            return Ok(None);
-        };
-        let Ok(progress_url) = url.join(href) else {
-            return Ok(None);
-        };
-        let body = self.revalidated(&progress_url)?;
+    pub fn feed_progress(&self, progress_url: &Url) -> Result<FeedProgress, RemoteError> {
+        let body = self.revalidated(progress_url)?;
         let list: ProgressList =
             serde_json::from_str(&body).map_err(|error| RemoteError::Answer(error.into()))?;
         let books = list.progress.into_iter().map(|read| (read.book_id, read));
-        Ok(Some(FeedProgress {
+        Ok(FeedProgress {
             books: books.collect(),
-        }))
+        })
     }
 
     /// The text at `url`, from the disk cache while the server says it is
@@ -212,7 +209,10 @@ impl Catalog {
         let kept = self.cache.get(&key).and_then(KeptResponse::decode);
         let etag = kept.as_ref().map(|kept| kept.etag.as_str());
         match self.remote.revalidate(url, etag)? {
-            Revalidated::Unchanged => kept.map(|kept| kept.body).ok_or(RemoteError::Status(304)),
+            // Without a kept body no ETag was sent, so nothing can be unchanged.
+            Revalidated::Unchanged => kept
+                .map(|kept| kept.body)
+                .ok_or_else(|| RemoteError::Answer("not modified, though no ETag was sent".into())),
             Revalidated::Changed { body, etag } => {
                 if let Some(etag) = etag {
                     let kept = KeptResponse::encode(&etag, &body);

@@ -624,3 +624,13 @@ fn the_progress_of_a_feed_marks_its_books_only() {
         "clamped to the last page"
     );
 }
+
+#[test]
+fn not_modified_without_an_etag_sent_is_not_taken_for_an_http_failure() {
+    let server = TestServer::http(|_| Response::status(304));
+    let cache = TempDir::new().expect("tempdir");
+    let error = catalog(&server, &cache)
+        .feed(&url(&server, "/opds/recent"))
+        .expect_err("nothing was kept to be unchanged");
+    assert!(matches!(error, RemoteError::Answer(_)), "{error:?}");
+}

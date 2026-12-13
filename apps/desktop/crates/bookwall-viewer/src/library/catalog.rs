@@ -110,6 +110,14 @@ impl FeedPage {
             .collect()
     }
 
+    /// Changes the feed shown, when it has arrived.
+    pub(super) fn update_feed(&mut self, update: impl FnOnce(&mut Feed)) {
+        if let FeedState::Loaded(feed) = &mut self.state {
+            update(feed);
+            self.revision += 1;
+        }
+    }
+
     pub(super) fn set_state(&mut self, state: FeedState) {
         self.state = state;
         self.revision += 1;

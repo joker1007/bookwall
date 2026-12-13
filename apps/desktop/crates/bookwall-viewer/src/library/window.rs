@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bookwall_core::book::OpenBook;
-use bookwall_core::catalog::{BookFileError, Catalog, FeedProgress, SortOrder};
+use bookwall_core::catalog::{BookFileError, Catalog, FeedProgress, SortOrder, progress_url};
 use bookwall_core::disk_cache::DiskCache;
 use bookwall_core::epub::EpubPosition;
 use bookwall_core::opds::{Book, Entry, Feed, FeedLinks};
@@ -139,6 +139,8 @@ pub enum LibraryCommand {
     Collections(Result<Vec<Collection>, String>),
     ProgressLoaded {
         page: u64,
+        /// The round of fetches it belongs to.
+        round: u64,
         progress: Option<FeedProgress>,
     },
     /// The feed that lists the libraries of the server being browsed.
@@ -197,6 +199,9 @@ pub struct LibraryWindow {
     notices: Vec<String>,
     cache: Arc<DiskCache>,
     sync_activity: Arc<SyncActivity>,
+    /// Counts the times the progress of the open feeds was asked for; only
+    /// the latest answers are shown.
+    progress_round: u64,
     browsing: Option<Browsing>,
     layout: Layout,
     covers: Rc<RefCell<Covers>>,
@@ -549,6 +554,7 @@ impl Component for LibraryWindow {
             notices: Vec::new(),
             cache: init.cache,
             sync_activity: init.sync_activity,
+            progress_round: 0,
             browsing: None,
             layout,
             covers: Rc::default(),
@@ -874,15 +880,17 @@ impl Component for LibraryWindow {
                 }
             },
             LibraryCommand::Acted(notice) => self.notices.push(notice),
-            LibraryCommand::ProgressLoaded { page, progress } => {
+            LibraryCommand::ProgressLoaded {
+                page,
+                round,
+                progress,
+            } => {
                 let pages = self.browsing.as_mut().map(|b| b.pages.iter_mut());
-                if let Some(progress) = progress
+                if round == self.progress_round
+                    && let Some(progress) = progress
                     && let Some(page) = pages.into_iter().flatten().find(|known| known.id == page)
-                    && let FeedState::Loaded(feed) = &page.state
                 {
-                    let mut feed = feed.clone();
-                    progress.apply(&mut feed);
-                    page.set_state(FeedState::Loaded(feed));
+                    page.update_feed(|feed| progress.apply(feed));
                 }
             }
             LibraryCommand::LibrariesLoaded { server, url, feed } => {
@@ -1144,32 +1152,36 @@ impl LibraryWindow {
 
     /// Fetches the progress of the books of every feed loaded, once what
     /// readers are sending has arrived.
-    fn refresh_progress(&self, sender: &ComponentSender<Self>) {
+    fn refresh_progress(&mut self, sender: &ComponentSender<Self>) {
         let Some(browsing) = &self.browsing else {
             return;
         };
         let Some(catalog) = browsing.catalog.clone() else {
             return;
         };
-        let feeds: Vec<(u64, url::Url, Feed)> = browsing
+        self.progress_round += 1;
+        let round = self.progress_round;
+        let feeds: Vec<(u64, url::Url)> = browsing
             .pages
             .iter()
-            .filter_map(|page| Some((page.id, page.url.clone(), page.feed()?.clone())))
-            .filter(|(_, _, feed)| feed.links.progress.is_some())
+            .filter_map(|page| Some((page.id, progress_url(&page.url, page.feed()?)?)))
             .collect();
-        for (page, url, feed) in feeds {
+        for (page, url) in feeds {
             let catalog = Arc::clone(&catalog);
             let activity = Arc::clone(&self.sync_activity);
             sender.spawn_oneshot_command(move || {
                 activity.wait_idle(PROGRESS_SETTLE);
                 let progress = catalog
-                    .feed_progress(&url, &feed)
+                    .feed_progress(&url)
                     .inspect_err(
                         |error| tracing::warn!(%error, "cannot fetch the progress of a feed"),
                     )
-                    .ok()
-                    .flatten();
-                LibraryCommand::ProgressLoaded { page, progress }
+                    .ok();
+                LibraryCommand::ProgressLoaded {
+                    page,
+                    round,
+                    progress,
+                }
             });
         }
     }
