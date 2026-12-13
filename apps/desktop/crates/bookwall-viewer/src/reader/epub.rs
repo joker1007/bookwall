@@ -137,6 +137,15 @@ impl EpubReader {
         }
     }
 
+    /// Puts the text selected in the book on the clipboard.
+    pub(super) fn copy_selection(&self) {
+        match &self.host {
+            #[cfg(feature = "webkit")]
+            Host::Web(view) => view.copy_selection(),
+            Host::Recorded(_) => {}
+        }
+    }
+
     /// What saves the position, to be flushed when the window closes.
     pub(super) fn position_saver(&self) -> Rc<Debounced<EpubPosition>> {
         Rc::clone(&self.saver)

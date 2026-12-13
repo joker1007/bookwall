@@ -148,6 +148,8 @@ pub enum ReaderInput {
     /// An entry of the table of contents was picked, by its position.
     /// Show or hide the table of contents beside the book.
     ToggleToc,
+    /// Put the selected text on the clipboard.
+    CopySelection,
     OpenTocEntry(usize),
     /// A page was picked in the thumbnail grid.
     SelectThumbnail(usize),
@@ -464,6 +466,7 @@ impl Component for ReaderWindow {
             ReaderInput::FullscreenChanged(fullscreen) => self.set_fullscreen(fullscreen),
             ReaderInput::ToggleMenu => self.menu_visible = !self.menu_visible,
             ReaderInput::ToggleToc => self.toc_visible = !self.toc_visible,
+            ReaderInput::CopySelection => self.copy_selection(),
             ReaderInput::ToggleThumbnails => self.show_thumbnails(!self.thumbnails_visible),
             ReaderInput::AssignClickZone(side, action) => {
                 let mut zones = self.input.click_zones();
@@ -616,6 +619,12 @@ impl ReaderWindow {
         self.thumbnails_visible = visible && self.pages.is_some();
     }
 
+    fn copy_selection(&self) {
+        if let Some(epub) = &self.epub {
+            epub.copy_selection();
+        }
+    }
+
     fn escape(&mut self) {
         let zoomed = self.session().is_some_and(ReaderSession::is_zoomed);
         if self.thumbnails_visible {
@@ -737,6 +746,7 @@ impl ReaderWindow {
             | ReaderInput::Escape
             | ReaderInput::ToggleMenu
             | ReaderInput::ToggleToc
+            | ReaderInput::CopySelection
             | ReaderInput::ToggleFullscreen
             | ReaderInput::Notice(_)
             | ReaderInput::FullscreenChanged(_) => Outcome::Unchanged,

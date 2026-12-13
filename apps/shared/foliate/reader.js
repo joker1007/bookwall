@@ -72,6 +72,11 @@ async function openBook(epubUrl, initialCfi) {
     });
 
     view.addEventListener("load", (e) => {
+      const doc = e.detail?.doc;
+      if (doc && pointerSelects()) installDocumentTaps(doc);
+    });
+
+    view.addEventListener("load", (e) => {
       if (state.verticalDetected) return;
       try {
         const doc = e.detail?.doc;
@@ -153,9 +158,46 @@ function simplifyToc(items) {
   return out;
 }
 
+// A host whose pointer is a mouse lets it select the book's text: taps are
+// then read off the book's own documents, not off a layer above them.
+const pointerSelects = () => window.bookwallTextSelection === true;
+
+const zoneAt = (x) => {
+  const w = window.innerWidth;
+  return x < w / 3 ? "left" : x > (w * 2) / 3 ? "right" : "center";
+};
+
+const hasSelection = (doc) => {
+  const selection = doc.getSelection();
+  return !!selection && !selection.isCollapsed;
+};
+
+function installDocumentTaps(doc) {
+  let selected = false;
+  doc.addEventListener("pointerdown", () => {
+    selected = hasSelection(doc);
+  });
+  doc.addEventListener("click", (e) => {
+    // A click that made or dropped a selection, or followed a link, is no tap.
+    if (e.button !== 0 || selected || hasSelection(doc)) return;
+    if (e.target?.closest?.("a[href]")) return;
+    const frame = doc.defaultView?.frameElement;
+    const left = frame ? frame.getBoundingClientRect().left : 0;
+    bridge()?.onTap(zoneAt(left + e.clientX));
+  });
+}
+
 function installTapLayer() {
   const layer = document.getElementById("taplayer");
   if (!layer) return;
+  if (pointerSelects()) {
+    layer.remove();
+    // The margins around the book's documents.
+    document.getElementById("root")?.addEventListener("click", (e) => {
+      if (e.button === 0) bridge()?.onTap(zoneAt(e.clientX));
+    });
+    return;
+  }
   let startX = 0;
   let startY = 0;
   let moved = false;
@@ -203,6 +245,11 @@ window.foliateGlue = {
   goTo: (href) => state.view?.goTo?.(href),
   goToCfi: (cfi) => state.view?.init?.({ lastLocation: cfi }),
   goToFraction: (f) => state.view?.goToFraction?.(f),
+  selectedText: () =>
+    (state.view?.renderer?.getContents?.() ?? [])
+      .map(({ doc }) => doc?.getSelection()?.toString() ?? "")
+      .filter(Boolean)
+      .join("\n"),
   setStyles: (json) => {
     try {
       state.settings = { ...state.settings, ...JSON.parse(json) };

@@ -28,6 +28,7 @@ pub(super) fn install_window_actions(
         }),
         action(sender, "toggle-menu", || ReaderInput::ToggleMenu),
         action(sender, "show-toc", || ReaderInput::ToggleToc),
+        action(sender, "copy-selection", || ReaderInput::CopySelection),
         action(sender, "escape", || ReaderInput::Escape),
         gio::ActionEntry::builder("close-reader")
             .activate(|window: &adw::ApplicationWindow, _, _| {

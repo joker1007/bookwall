@@ -26,7 +26,8 @@ const BRIDGE_SCRIPT: &str = "window.BookwallBridge = new Proxy({}, {
   get: (_target, name) => (...args) =>
     window.webkit.messageHandlers.bookwall.postMessage(
       JSON.stringify({ name: String(name), args })),
-});";
+});
+window.bookwallTextSelection = true;";
 /// Set to see the page's console messages on the terminal.
 const CONSOLE_ENV: &str = "BOOKWALL_WEB_CONSOLE";
 
@@ -98,6 +99,22 @@ impl EpubView {
         view.set_theme(theme);
         view.web_view.load_uri(READER_URL);
         view
+    }
+
+    /// Puts the text selected in the book on the clipboard.
+    pub(super) fn copy_selection(&self) {
+        let clipboard = self.web_view.clipboard();
+        self.web_view.evaluate_javascript(
+            "window.foliateGlue.selectedText()",
+            None,
+            None,
+            gio::Cancellable::NONE,
+            move |selected| match selected {
+                Ok(text) if !text.to_str().is_empty() => clipboard.set_text(&text.to_str()),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "cannot read the selected text"),
+            },
+        );
     }
 
     pub(super) fn widget(&self) -> &webkit6::WebView {

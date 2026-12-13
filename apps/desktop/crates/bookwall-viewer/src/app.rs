@@ -40,7 +40,7 @@ const REMOTE_CACHE_CAPACITY: u64 = 2 * 1024 * 1024 * 1024;
 const SYNC_GRACE: Duration = Duration::from_secs(5);
 
 /// Keyboard shortcuts of the application and window actions.
-const DEFAULT_ACCELS: [(&str, &[&str]); 30] = [
+const DEFAULT_ACCELS: [(&str, &[&str]); 31] = [
     ("app.open-file", &["<Control>o"]),
     ("app.open-folder", &["<Control><Shift>o"]),
     ("app.quit", &["<Control>q"]),
@@ -66,6 +66,7 @@ const DEFAULT_ACCELS: [(&str, &[&str]); 30] = [
     ("win.show-thumbnails", &["g", "<Shift>g"]),
     ("win.show-settings", &["comma"]),
     ("win.show-toc", &["c"]),
+    ("win.copy-selection", &["<Control>c"]),
     ("win.cycle-direction", &["d"]),
     ("win.toggle-spread", &["2"]),
     ("win.cycle-spread-mode", &["s"]),
