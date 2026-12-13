@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::epub::{EpubPosition, EpubSettings, FontSize};
 use crate::reader::BookSettings;
 
 const SCHEMA: &str = "
@@ -18,7 +19,21 @@ CREATE TABLE IF NOT EXISTS reader_states (
     wide_single  INTEGER NOT NULL,
     updated_at   INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS epub_positions (
+    book_key   TEXT PRIMARY KEY,
+    cfi        TEXT NOT NULL,
+    fraction   REAL NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) STRICT;
 ";
+
+const EPUB_THEME: &str = "epub.theme";
+const EPUB_FONT_SIZE: &str = "epub.font_size";
+const EPUB_WRITING_MODE: &str = "epub.writing_mode";
 
 /// Identifies a book across sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -165,6 +180,103 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// Where the EPUB `book` was left, if it was read before.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
+    pub fn epub_position(&self, book: &BookKey) -> Result<Option<EpubPosition>, StoreError> {
+        let position = self
+            .connection
+            .query_row(
+                "SELECT cfi, fraction FROM epub_positions WHERE book_key = ?1",
+                [book.as_str()],
+                |row| {
+                    Ok(EpubPosition {
+                        cfi: row.get(0)?,
+                        fraction: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(position)
+    }
+
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
+    pub fn save_epub_position(
+        &self,
+        book: &BookKey,
+        position: &EpubPosition,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO epub_positions (book_key, cfi, fraction, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (book_key) DO UPDATE SET
+                 cfi = excluded.cfi,
+                 fraction = excluded.fraction,
+                 updated_at = excluded.updated_at",
+            params![book.as_str(), position.cfi, position.fraction, unix_now()],
+        )?;
+        Ok(())
+    }
+
+    /// How EPUB text is presented. Values that were never saved, or that
+    /// this version does not know, are the defaults.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
+    pub fn epub_settings(&self) -> Result<EpubSettings, StoreError> {
+        let defaults = EpubSettings::default();
+        let theme = self.setting(EPUB_THEME)?;
+        let font_size = self.setting(EPUB_FONT_SIZE)?;
+        let writing_mode = self.setting(EPUB_WRITING_MODE)?;
+        Ok(EpubSettings {
+            theme: theme
+                .and_then(|name| name.parse().ok())
+                .unwrap_or(defaults.theme),
+            font_size: font_size
+                .and_then(|percent| percent.parse().ok())
+                .map_or(defaults.font_size, FontSize::new),
+            writing_mode: writing_mode
+                .and_then(|name| name.parse().ok())
+                .unwrap_or(defaults.writing_mode),
+        })
+    }
+
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
+    pub fn save_epub_settings(&self, settings: EpubSettings) -> Result<(), StoreError> {
+        let font_size = settings.font_size.percent().to_string();
+        for (key, value) in [
+            (EPUB_THEME, settings.theme.as_str()),
+            (EPUB_FONT_SIZE, font_size.as_str()),
+            (EPUB_WRITING_MODE, settings.writing_mode.as_str()),
+        ] {
+            self.connection.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [key, value],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn setting(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let value = self
+            .connection
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value)
+    }
 }
 
 fn unix_now() -> i64 {
@@ -190,6 +302,42 @@ mod tests {
                 wide_single: true,
             },
         }
+    }
+
+    #[test]
+    fn epub_positions_are_kept_per_book() {
+        let store = Store::in_memory().expect("in-memory store");
+        let book = BookKey::local(Path::new("/books/a.epub"));
+        assert_eq!(store.epub_position(&book).expect("readable"), None);
+
+        let position = |cfi: &str, fraction| EpubPosition {
+            cfi: cfi.to_owned(),
+            fraction,
+        };
+        let first = position("epubcfi(/6/2)", 0.1);
+        store.save_epub_position(&book, &first).expect("writable");
+        let later = position("epubcfi(/6/8!/4/2)", 0.6);
+        store.save_epub_position(&book, &later).expect("writable");
+        assert_eq!(store.epub_position(&book).expect("readable"), Some(later));
+    }
+
+    #[test]
+    fn epub_settings_default_until_saved() {
+        use crate::epub::{EpubTheme, WritingMode};
+
+        let store = Store::in_memory().expect("in-memory store");
+        assert_eq!(
+            store.epub_settings().expect("readable"),
+            EpubSettings::default()
+        );
+
+        let chosen = EpubSettings {
+            theme: EpubTheme::Dark,
+            font_size: FontSize::new(140),
+            writing_mode: WritingMode::Vertical,
+        };
+        store.save_epub_settings(chosen).expect("writable");
+        assert_eq!(store.epub_settings().expect("readable"), chosen);
     }
 
     #[test]

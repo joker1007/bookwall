@@ -46,7 +46,7 @@ pub struct BookSettings {
 pub struct ParseSettingError(String);
 
 impl ParseSettingError {
-    pub(super) fn new(value: &str) -> Self {
+    pub(crate) fn new(value: &str) -> Self {
         Self(value.to_owned())
     }
 }

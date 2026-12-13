@@ -105,7 +105,7 @@ jobs:
 
       # weston gives the UI tests a headless Wayland display.
       - name: Install GTK, libadwaita and weston
-        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libpoppler-glib-dev weston
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libpoppler-glib-dev libwebkitgtk-6.0-dev weston
 
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable

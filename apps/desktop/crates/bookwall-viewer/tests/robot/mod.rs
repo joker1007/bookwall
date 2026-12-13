@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use bookwall_core::config::ConfigFile;
+use bookwall_core::epub::{EpubCommand, EpubSettings};
 use bookwall_core::local::LocalKind;
 use bookwall_core::reader::{BookSettings, ReaderSession, Shown};
 use bookwall_core::store::Store;
@@ -253,6 +254,30 @@ impl ReaderRobot {
             drawn
         };
         wait_until(&format!("pages {pages:?} are drawn"), || drawn() == pages);
+        self
+    }
+
+    /// The commands an EPUB reader has sent to its page so far.
+    pub fn epub_commands(&self) -> Vec<EpubCommand> {
+        self.inspect(|reader| reader.epub().expect("the book is an EPUB").sent_commands())
+    }
+
+    /// Asserts how far through an EPUB the reader is, in percent.
+    pub fn assert_epub_percent(&self, percent: u32) -> &Self {
+        let fraction = self.inspect(|reader| {
+            let epub = reader.epub().expect("the book is an EPUB");
+            epub.session().fraction()
+        });
+        assert_eq!((fraction * 100.0).round() as u32, percent, "percent read");
+        self
+    }
+
+    pub fn assert_epub_settings(&self, settings: EpubSettings) -> &Self {
+        let actual = self.inspect(|reader| {
+            let epub = reader.epub().expect("the book is an EPUB");
+            epub.session().settings()
+        });
+        assert_eq!(actual, settings, "EPUB settings");
         self
     }
 

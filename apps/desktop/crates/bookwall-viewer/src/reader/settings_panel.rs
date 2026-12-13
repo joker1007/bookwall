@@ -22,7 +22,6 @@ const FIT_MODES: [(FitMode, &str); 3] = [
     (FitMode::Height, "高さに合わせる"),
     (FitMode::Half, "横長ページを分割"),
 ];
-
 const CLICK_ACTIONS: [(ReaderAction, &str); 8] = [
     (ReaderAction::Next, "次へ"),
     (ReaderAction::Previous, "前へ"),
@@ -40,8 +39,7 @@ pub(super) struct SettingsPanel {
     spread_mode: adw::ComboRow,
     fit_mode: adw::ComboRow,
     wide_single: adw::SwitchRow,
-    forward_zone: adw::ComboRow,
-    backward_zone: adw::ComboRow,
+    click_zones: ClickZoneRows,
     button: gtk::MenuButton,
 }
 
@@ -56,20 +54,6 @@ impl SettingsPanel {
         let fit_mode = choice_row("表示", &FIT_MODES, sender, |mode| {
             ReaderInput::ChangeSetting(SettingChange::FitMode(mode))
         });
-        // The zones are stored as laid out for left-to-right reading, where
-        // the right side is the one the reader advances toward.
-        let forward_zone = choice_row(
-            "進む側をクリック",
-            &CLICK_ACTIONS,
-            sender,
-            |action| ReaderInput::AssignClickZone(Side::Right, action),
-        );
-        let backward_zone = choice_row(
-            "戻る側をクリック",
-            &CLICK_ACTIONS,
-            sender,
-            |action| ReaderInput::AssignClickZone(Side::Left, action),
-        );
 
         let wide_single = adw::SwitchRow::builder()
             .title("横長ページは単独で表示")
@@ -100,37 +84,14 @@ impl SettingsPanel {
         group.add(&wide_single);
         group.add(&offset);
         group.add(&fit_mode);
-        let clicks = adw::PreferencesGroup::builder()
-            .title("クリック操作")
-            .description("すべての本に共通です。進む側は読む方向で左右が決まります")
-            .build();
-        clicks.add(&forward_zone);
-        clicks.add(&backward_zone);
-        let content = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(18)
-            .margin_top(12)
-            .margin_bottom(12)
-            .margin_start(12)
-            .margin_end(12)
-            .width_request(380)
-            .build();
-        content.append(&group);
-        content.append(&clicks);
-
-        let button = gtk::MenuButton::builder()
-            .icon_name("emblem-system-symbolic")
-            .tooltip_text("リーダー設定")
-            .primary(true)
-            .popover(&gtk::Popover::builder().child(&content).build())
-            .build();
+        let click_zones = ClickZoneRows::new(sender);
+        let button = settings_button(&[&group, click_zones.group()]);
         Self {
             direction,
             spread_mode,
             fit_mode,
             wide_single,
-            forward_zone,
-            backward_zone,
+            click_zones,
             button,
         }
     }
@@ -148,8 +109,7 @@ impl SettingsPanel {
         spread_enabled: bool,
         click_zones: ClickZoneConfig,
     ) {
-        select(&self.forward_zone, &CLICK_ACTIONS, click_zones.right);
-        select(&self.backward_zone, &CLICK_ACTIONS, click_zones.left);
+        self.click_zones.sync(click_zones);
         select(&self.direction, &DIRECTIONS, settings.direction);
         select(&self.spread_mode, &SPREAD_MODES, settings.spread_mode);
         select(&self.fit_mode, &FIT_MODES, settings.fit_mode);
@@ -160,7 +120,77 @@ impl SettingsPanel {
     }
 }
 
-fn choice_row<T: Copy + 'static>(
+/// The rows that assign actions to the click zones, shared by every kind of book.
+#[derive(Debug)]
+pub(super) struct ClickZoneRows {
+    group: adw::PreferencesGroup,
+    forward: adw::ComboRow,
+    backward: adw::ComboRow,
+}
+
+impl ClickZoneRows {
+    pub(super) fn new(sender: &ComponentSender<ReaderWindow>) -> Self {
+        // The zones are stored as laid out for left-to-right reading, where
+        // the right side is the one the reader advances toward.
+        let forward = choice_row(
+            "進む側をクリック",
+            &CLICK_ACTIONS,
+            sender,
+            |action| ReaderInput::AssignClickZone(Side::Right, action),
+        );
+        let backward = choice_row(
+            "戻る側をクリック",
+            &CLICK_ACTIONS,
+            sender,
+            |action| ReaderInput::AssignClickZone(Side::Left, action),
+        );
+        let group = adw::PreferencesGroup::builder()
+            .title("クリック操作")
+            .description("すべての本に共通です。進む側は読む方向で左右が決まります")
+            .build();
+        group.add(&forward);
+        group.add(&backward);
+        Self {
+            group,
+            forward,
+            backward,
+        }
+    }
+
+    pub(super) fn group(&self) -> &adw::PreferencesGroup {
+        &self.group
+    }
+
+    pub(super) fn sync(&self, zones: ClickZoneConfig) {
+        select(&self.forward, &CLICK_ACTIONS, zones.right);
+        select(&self.backward, &CLICK_ACTIONS, zones.left);
+    }
+}
+
+/// The header bar button that opens a popover with `groups`.
+pub(super) fn settings_button(groups: &[&adw::PreferencesGroup]) -> gtk::MenuButton {
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .width_request(380)
+        .build();
+    for group in groups {
+        content.append(*group);
+    }
+    gtk::MenuButton::builder()
+        .icon_name("emblem-system-symbolic")
+        .tooltip_text("リーダー設定")
+        .primary(true)
+        .popover(&gtk::Popover::builder().child(&content).build())
+        .build()
+}
+
+/// A row that picks one of `choices` and reports the pick as an input.
+pub(super) fn choice_row<T: Copy + 'static>(
     title: &str,
     choices: &'static [(T, &'static str)],
     sender: &ComponentSender<ReaderWindow>,
@@ -182,7 +212,8 @@ fn choice_row<T: Copy + 'static>(
     row
 }
 
-fn select<T: PartialEq>(row: &adw::ComboRow, choices: &[(T, &str)], value: T) {
+/// Shows `value` as the row's pick.
+pub(super) fn select<T: PartialEq>(row: &adw::ComboRow, choices: &[(T, &str)], value: T) {
     let Some(position) = choices.iter().position(|(choice, _)| *choice == value) else {
         return;
     };

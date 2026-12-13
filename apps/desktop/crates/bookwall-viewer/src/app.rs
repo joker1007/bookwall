@@ -57,7 +57,8 @@ const DEFAULT_ACCELS: [(&str, &[&str]); 27] = [
     ("win.escape", &["Escape"]),
 ];
 
-/// Whether windows are put on screen. Tests drive hidden windows.
+/// Whether windows are put on screen. Tests drive hidden windows, which load
+/// no web content: an EPUB reader keeps the commands it would have run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presentation {
     Visible,
@@ -258,6 +259,7 @@ impl App {
             book,
             store: Rc::clone(&self.inner.store),
             input: Rc::clone(&self.inner.input),
+            presentation: self.inner.presentation,
             start_page,
             fullscreen,
         };

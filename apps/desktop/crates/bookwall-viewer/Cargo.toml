@@ -11,15 +11,19 @@ publish.workspace = true
 bookwall-core.workspace = true
 bookwall-pdf-poppler = { workspace = true, optional = true }
 clap.workspace = true
+include_dir = { version = "0.7", optional = true }
 thiserror.workspace = true
 relm4.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+webkit6 = { version = "0.6", optional = true }
 
 [features]
-default = ["poppler"]
+default = ["poppler", "webkit"]
 # PDF support through Poppler, which makes the binary GPL-licensed.
 poppler = ["dep:bookwall-pdf-poppler"]
+# EPUB support through WebKitGTK.
+webkit = ["dep:include_dir", "dep:webkit6"]
 
 [dev-dependencies]
 cairo-rs = { version = "0.22", features = ["pdf", "v1_16"] }

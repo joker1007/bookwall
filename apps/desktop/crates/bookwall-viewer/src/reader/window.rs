@@ -1,7 +1,8 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use bookwall_core::local::{LocalBook, LocalKind, LocalTarget};
+use bookwall_core::epub::EpubEvent;
+use bookwall_core::local::{LocalBook, LocalTarget};
 use bookwall_core::pdf::TocEntry;
 use bookwall_core::reader::{
     ClickZone, FitMode, Outcome, Placement, ReaderAction, ReaderSession, ReadingDirection, Side,
@@ -12,16 +13,18 @@ use relm4::adw::prelude::*;
 use relm4::gtk::{self, gdk, gio, glib};
 use relm4::{Component, ComponentParts, ComponentSender, adw};
 
+use crate::app::Presentation;
 use crate::input_settings::InputSettings;
 
+use super::epub::{EpubReader, EpubSettingChange, EpubWidgets};
 use super::input;
 use super::page_view::PageView;
 use super::pages::{PageLoaded, Pages};
-use super::progress::ProgressSaver;
+use super::progress::page_saver;
 use super::settings_panel::SettingsPanel;
 use super::thumbnail_grid::ThumbnailGrid;
 use super::thumbnails::{SharedThumbnails, ThumbnailLoaded, Thumbnails};
-use super::toc_panel::TocPanel;
+use super::toc_panel::{TocPanel, TocRow};
 
 /// How long the slider's page preview stays after the slider stops moving.
 const SCRUB_PREVIEW_LINGER: Duration = Duration::from_millis(900);
@@ -33,6 +36,7 @@ pub struct ReaderInit {
     pub book: LocalBook,
     pub store: Rc<Store>,
     pub input: Rc<InputSettings>,
+    pub presentation: Presentation,
     /// Page to start on, counted from 0; overrides the saved position.
     pub start_page: Option<usize>,
     pub fullscreen: bool,
@@ -52,6 +56,7 @@ pub struct ReaderWindow {
     toc: Vec<TocEntry>,
     pages: Option<Pages>,
     thumbnails: Option<SharedThumbnails>,
+    epub: Option<EpubReader>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +96,11 @@ pub enum ReaderInput {
     /// The slider has rested since the scrub with this serial number.
     ScrubRested(u64),
     ChangeSetting(SettingChange),
+    /// The EPUB reader's page reported something.
+    Epub(EpubEvent),
+    /// Jump to a point of an EPUB, from 0 to 1.
+    Seek(f64),
+    ChangeEpubSetting(EpubSettingChange),
     /// Give the click zone on a side an action, for every window. Sides are
     /// those of left-to-right reading.
     AssignClickZone(Side, ReaderAction),
@@ -140,6 +150,7 @@ pub struct ReaderWidgets {
     title: adw::WindowTitle,
     /// The widgets of a book that is read page by page.
     pages: Option<PageWidgets>,
+    epub: Option<EpubWidgets>,
 }
 
 #[derive(Debug)]
@@ -183,6 +194,12 @@ impl ReaderWindow {
     #[must_use]
     pub fn toc(&self) -> &[TocEntry] {
         &self.toc
+    }
+
+    /// The reader of an EPUB.
+    #[must_use]
+    pub fn epub(&self) -> Option<&EpubReader> {
+        self.epub.as_ref()
     }
 
     /// The reading state of a book that is read page by page.
@@ -264,6 +281,7 @@ impl Component for ReaderWindow {
         input::install_window_actions(&window, &sender);
 
         let mut toc = Vec::new();
+        let (mut epub, mut epub_widgets) = (None, None);
         let (pages, thumbnails, page_widgets) = match init.book {
             LocalBook::Pages {
                 source,
@@ -283,7 +301,7 @@ impl Component for ReaderWindow {
                     .unwrap_or(0);
                 let settings = saved.map(|saved| saved.settings).unwrap_or_default();
                 let session = ReaderSession::new(source.page_count(), start, settings);
-                let saver = ProgressSaver::new(init.store, key);
+                let saver = page_saver(init.store, key);
                 window.connect_close_request({
                     let saver = saver.clone();
                     move |_| {
@@ -304,7 +322,13 @@ impl Component for ReaderWindow {
                 popup_action(&window, "show-settings", widgets.settings.button());
                 header.pack_end(&thumbnails_button());
                 if !toc.is_empty() {
-                    let panel = TocPanel::new(&toc, &sender);
+                    let panel = TocPanel::new(&sender);
+                    panel.set_rows(toc.iter().map(|entry| TocRow {
+                        title: entry.title.clone(),
+                        depth: entry.depth,
+                        detail: entry.page.map(|page| (page + 1).to_string()),
+                        linked: entry.page.is_some(),
+                    }));
                     header.pack_start(panel.button());
                     popup_action(&window, "show-toc", panel.button());
                 }
@@ -314,15 +338,29 @@ impl Component for ReaderWindow {
                     Some(widgets),
                 )
             }
-            LocalBook::Epub(_) => {
-                let placeholder = adw::StatusPage::builder()
-                    .title(&name)
-                    .description(format!(
-                        "{} にはまだ対応していません",
-                        kind_label(init.target.kind)
-                    ))
-                    .build();
-                toolbar.set_content(Some(&placeholder));
+            LocalBook::Epub(path) => {
+                let (reader, book_view) =
+                    EpubReader::open(&path, init.store, init.presentation, &sender);
+                let widgets = EpubWidgets::new(&book_view, &sender);
+                // Reflowed text is laid out between the bars, not under them.
+                toolbar.set_extend_content_to_top_edge(false);
+                toolbar.set_extend_content_to_bottom_edge(false);
+                toolbar.set_content(Some(widgets.content()));
+                toolbar.add_bottom_bar(widgets.bottom_bar());
+                header.pack_end(widgets.settings_button());
+                header.pack_start(widgets.toc_button());
+                popup_action(&window, "show-settings", widgets.settings_button());
+                popup_action(&window, "show-toc", widgets.toc_button());
+                input::install_page_actions(&window, &sender);
+                window.connect_close_request({
+                    let saver = reader.position_saver();
+                    move |_| {
+                        saver.flush();
+                        glib::Propagation::Proceed
+                    }
+                });
+                epub = Some(reader);
+                epub_widgets = Some(widgets);
                 (None, None, None)
             }
         };
@@ -343,6 +381,7 @@ impl Component for ReaderWindow {
             toc,
             pages,
             thumbnails,
+            epub,
         };
         if let Some(pages) = &mut model.pages {
             pages.request_pages(&sender);
@@ -352,6 +391,7 @@ impl Component for ReaderWindow {
             toolbar,
             title,
             pages: page_widgets,
+            epub: epub_widgets,
         };
         model.update_view(&mut widgets, sender);
         ComponentParts { model, widgets }
@@ -389,7 +429,7 @@ impl Component for ReaderWindow {
                 });
                 self.update_pages(ReaderInput::GoTo(page), &sender);
             }
-            ReaderInput::OpenTocEntry(index) => {
+            ReaderInput::OpenTocEntry(index) if self.epub.is_none() => {
                 if let Some(page) = self.toc.get(index).and_then(|entry| entry.page) {
                     self.update_pages(ReaderInput::GoTo(page), &sender);
                 }
@@ -398,7 +438,15 @@ impl Component for ReaderWindow {
                 self.thumbnails_visible = false;
                 self.update_pages(ReaderInput::GoTo(page), &sender);
             }
-            input => self.update_pages(input, &sender),
+            input => {
+                if let Some(epub) = &mut self.epub {
+                    if epub.update(input, self.input.click_zones()) {
+                        self.menu_visible = !self.menu_visible;
+                    }
+                } else {
+                    self.update_pages(input, &sender);
+                }
+            }
         }
     }
 
@@ -431,6 +479,11 @@ impl Component for ReaderWindow {
         }
         widgets.toolbar.set_reveal_top_bars(self.menu_visible);
         widgets.toolbar.set_reveal_bottom_bars(self.menu_visible);
+
+        if let (Some(epub), Some(epub_widgets)) = (&self.epub, &widgets.epub) {
+            let position = epub_widgets.sync(epub, self.input.click_zones());
+            widgets.title.set_subtitle(&position);
+        }
 
         let (Some(pages), Some(page_widgets)) = (&self.pages, &widgets.pages) else {
             return;
@@ -577,6 +630,9 @@ impl ReaderWindow {
                 Outcome::Moved
             }
             ReaderInput::Scrub(_)
+            | ReaderInput::Epub(_)
+            | ReaderInput::Seek(_)
+            | ReaderInput::ChangeEpubSetting(_)
             | ReaderInput::ScrubRested(_)
             | ReaderInput::AssignClickZone(..)
             | ReaderInput::ToggleThumbnails
@@ -749,13 +805,4 @@ fn thumbnails_button() -> gtk::Button {
         .tooltip_text("サムネイル一覧")
         .action_name("win.show-thumbnails")
         .build()
-}
-
-fn kind_label(kind: LocalKind) -> &'static str {
-    match kind {
-        LocalKind::ImageDir => "画像フォルダ",
-        LocalKind::ImageArchive => "画像アーカイブ",
-        LocalKind::Pdf => "PDF",
-        LocalKind::Epub => "EPUB",
-    }
 }
