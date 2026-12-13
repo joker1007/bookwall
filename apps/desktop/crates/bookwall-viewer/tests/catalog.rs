@@ -169,6 +169,46 @@ fn a_streamed_book_opens_where_the_server_says_it_was_left() {
 }
 
 #[test]
+fn opening_a_book_far_in_fetches_only_the_pages_around_where_it_was_left() {
+    AppRobot::run(|app| {
+        let entry = r#"<entry><title>Long</title><id>urn:bookwall:book:5</id>
+  <pse:link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/5/pages/{pageNumber}"
+            pse:count="60" pse:lastRead="50"/></entry>"#;
+        let server = TestServer::http(move |request| match request.target.as_str() {
+            "/opds" => feed(ROOT),
+            "/opds/recent" => feed(&format!("<title>Recent</title><id>urn:r</id>{entry}")),
+            target => match target.strip_prefix("/opds/books/5/pages/") {
+                Some(page) => {
+                    let page = page.parse().expect("a page number");
+                    Response::new("image/png", fixtures::page_png(page))
+                }
+                None => Response::status(404),
+            },
+        });
+        let cwd = TempDir::new().expect("tempdir");
+        app.launch(cwd.path(), &[]);
+        let library = app.library();
+        library.send(LibraryInput::AddServer).save(ServerForm {
+            name: "Home".to_owned(),
+            url: server.url("/opds"),
+            auth: AuthChoice::None,
+            username: String::new(),
+            secret: None,
+            certificates: CertificatePolicy::Verify,
+            auto_connect: false,
+        });
+        library.browse();
+        library.open("Recent").await_feed().open("Long");
+        app.await_reader_count(1);
+        app.reader(0).assert_page(49, 60).await_page_size();
+        let early = (0..40)
+            .filter(|page| requests_for(&server, &format!("/opds/books/5/pages/{page}")) > 0)
+            .count();
+        assert_eq!(early, 0, "pages far from the one shown are not fetched");
+    });
+}
+
+#[test]
 fn an_epub_is_downloaded_and_opened() {
     AppRobot::run(|app| {
         let (cwd, server) = (TempDir::new().expect("tempdir"), library_server());
