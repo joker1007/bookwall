@@ -739,7 +739,7 @@ impl Cell {
                     .build();
                 let text = gtk::Box::builder()
                     .orientation(gtk::Orientation::Vertical)
-                    .spacing(4)
+                    .spacing(2)
                     .hexpand(true)
                     .valign(gtk::Align::Center)
                     .build();
@@ -749,8 +749,8 @@ impl Cell {
                 let root = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
                     .spacing(12)
-                    .margin_top(3)
-                    .margin_bottom(3)
+                    .margin_top(1)
+                    .margin_bottom(1)
                     .margin_start(12)
                     .margin_end(12)
                     .build();
