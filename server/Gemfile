@@ -80,6 +80,9 @@ group :development, :test do
 
   # Ruby style
   gem "rubocop-rails-omakase", require: false
+
+  # Static index of the codebase served to AI assistants over MCP (`rdx mcp`)
+  gem "rubydex", require: false
 end
 
 group :development do
