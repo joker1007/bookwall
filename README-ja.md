@@ -1,6 +1,6 @@
 # Bookwall
 
-電子書籍管理と Web リーダー (Rails + React)、およびコンパニオンの Android リーダーアプリ。
+電子書籍管理と Web リーダー (Rails + React)、コンパニオンの Android リーダーアプリ、Linux デスクトップビューア。
 
 [English README](./README.md)
 
@@ -30,6 +30,7 @@ ffmpeg -y -i client/test-results/tour-Bookwall-guided-tour-desktop-chromium/vide
 | [`server/`](server/) | API + OPDS 配信、SQLite + Active Storage、書籍スキャナ、認証 | Rails 8.1 / Ruby 4.0 / Falcon / Thruster / SQLite (FTS5) / SolidQueue |
 | [`client/`](client/) | `/ui` 配下に乗る SPA。書籍一覧・詳細・検索・お気に入り・コレクション・設定画面・Web Reader | Vite + React 19 + TypeScript / Tailwind v4 / shadcn/ui / React Router / TanStack Query / Zustand / foliate-js / PDF.js |
 | [`apps/android/`](apps/android/) | OPDS リーダーアプリ。カタログ閲覧、ストリーミング + オフライン読書、進捗の双方向同期 | Kotlin / Jetpack Compose / Hilt / Room / WorkManager / Coil / foliate-js (WebView) |
+| [`apps/desktop/`](apps/desktop/) | Linux (Wayland) ビューア。OPDS カタログの閲覧とストリーミング、ローカルファイル、進捗同期 | Rust / GTK4 / libadwaita / relm4 / Poppler / foliate-js (WebKitGTK) |
 
 ## 主な機能
 
@@ -72,6 +73,11 @@ ffmpeg -y -i client/test-results/tour-Bookwall-guided-tour-desktop-chromium/vide
 - **OPDS クライアント**: 複数サーバー登録 (Basic 認証 / 自己署名証明書)、ソート / フィルタ / タグファセット付きのカタログ閲覧
 - **リーダー**: 画像系は OPDS-PSE ストリーミング (見開き・RTL・サムネイル一覧からのページジャンプ)。EPUB は web reader と同一の foliate-js エンジンで描画し CFI 進捗が相互運用可能
 - **オフラインキャッシュ**: サイズ上限付きのバックグラウンドDL、完全オフラインで動くダウンロード済み画面、読んだ本の自動キャッシュ。オフライン中の読書進捗は再接続時にサーバーへ同期
+
+### デスクトップビューア
+- **OPDS クライアント**: 複数サーバー登録 (Basic 認証 / API トークン / 自己署名証明書)、グリッド / リスト表示・並び替え・ファセットでのカタログ閲覧、お気に入りとコレクションへの追加
+- **ローカルファイル**: zip / cbz / epub / pdf、画像ディレクトリ、単体の画像をコマンドラインやファイルマネージャーから直接開く
+- **リーダー**: 見開き・RTL・ズーム・サムネイル一覧、キーとクリック領域のカスタマイズ。EPUB は web reader と同一の foliate-js エンジンで描画。読書位置はサーバーと双方向に同期し、最終ページを越えて送ると次の本を開く
 
 ## Development
 
@@ -183,7 +189,9 @@ bookwall/
 ├── server/               # Rails 8.1 API + OPDS。README は server/README.md
 ├── client/               # Vite + React + TS SPA。README は client/README.md
 └── apps/
-    └── android/          # Android OPDS リーダーアプリ。README は apps/android/README.md
+    ├── android/          # Android OPDS リーダーアプリ。README は apps/android/README.md
+    ├── desktop/          # Linux デスクトップビューア。README は apps/desktop/README.md
+    └── shared/           # Android とデスクトップで共有する foliate-js リーダー
 ```
 
 `server/spec/fixtures/files/` 配下のテスト用書籍ファイル (CBZ / EPUB / PDF / 画像ディレクトリ) の入手元・ライセンスは[`server/spec/fixtures/files/SOURCES.md`](server/spec/fixtures/files/SOURCES.md)。

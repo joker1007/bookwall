@@ -31,6 +31,16 @@ cargo test -p bookwall-viewer --test keyring -- --ignored   # 実際のキーリ
 cargo clippy --all-targets -- -D warnings
 ```
 
+## インストール
+
+```sh
+make install                    # ~/.local にバイナリ、デスクトップエントリ、アイコンを置く
+make install PREFIX=/usr/local
+make uninstall
+```
+
+デスクトップエントリは cbz / zip / epub / pdf、画像、ディレクトリに関連付けるので、ファイルマネージャーの「このアプリで開く」から開ける。
+
 ## 使い方
 
 ```sh
@@ -93,3 +103,4 @@ show-thumbnails = []          # 割り当てなし
 - Phase 6: サーバーの登録・編集・削除と接続テスト、OPDS クライアント ✅
 - Phase 7: カタログの参照 (グリッド / リスト、並び替え、絞り込み、サーバー側の進捗表示)、PSE ストリーミングリーダー、ディスクキャッシュ ✅
 - Phase 8: 読書位置の同期、お気に入りとコレクションへの追加、次の本への巻送り ✅
+- Phase 9: デスクトップエントリとアイコン、インストール手順 ✅
