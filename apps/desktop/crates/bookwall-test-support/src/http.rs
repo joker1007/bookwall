@@ -67,6 +67,13 @@ impl Response {
         }
     }
 
+    /// The response with the header `name` set to `value` as well.
+    #[must_use]
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
     #[must_use]
     pub fn redirect(location: &str) -> Self {
         Self {

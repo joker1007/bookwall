@@ -519,3 +519,116 @@ fn only_a_cbz_file_is_downloaded_while_it_streams() {
     assert_eq!(requests_for(&server, "/opds/books/9/file.pdf"), 0);
     assert!(!source.reads_file());
 }
+
+const SPLIT_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:pse="http://vaemendis.net/opds-pse/ns">
+  <title>Recent</title><id>urn:bookwall:recent</id>
+  <link rel="https://bookwall.joker1007.net/rel/progress" href="/opds/recent?view=progress"/>
+  <entry><title>Comic</title><id>urn:bookwall:book:1</id>
+    <pse:link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/1/pages/{pageNumber}" pse:count="3"/>
+  </entry>
+  <entry><title>Unread</title><id>urn:bookwall:book:2</id>
+    <pse:link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/2/pages/{pageNumber}" pse:count="5"/>
+  </entry>
+</feed>"#;
+
+/// Answers 304 to a request that carries the `ETag` its text was given.
+fn tagged(request: &Request, etag: &str, response: Response) -> Response {
+    if request.header("if-none-match") == Some(etag) {
+        Response::status(304)
+    } else {
+        response.with_header("ETag", etag)
+    }
+}
+
+fn split_server(page: Arc<std::sync::atomic::AtomicUsize>) -> TestServer {
+    use std::sync::atomic::Ordering;
+    TestServer::http(move |request| {
+        let separate = request.header("x-bookwall-progress") == Some("separate");
+        match request.target.as_str() {
+            "/opds/recent" if separate => tagged(request, "\"feed\"", Response::feed(SPLIT_FEED)),
+            "/opds/recent?view=progress" => {
+                let page = page.load(Ordering::SeqCst);
+                let body = format!(
+                    r#"{{"progress":[{{"book_id":1,"current_page":{page},"progress_fraction":0.5,"last_read_at":"2026-12-01T00:00:00Z"}}]}}"#
+                );
+                tagged(
+                    request,
+                    &format!("\"progress-{page}\""),
+                    Response::new("application/json", body),
+                )
+            }
+            _ => Response::status(404),
+        }
+    })
+}
+
+fn last_reads(feed: &bookwall_core::opds::Feed) -> Vec<Option<usize>> {
+    feed.books()
+        .map(|book| book.pages.as_ref().and_then(|pages| pages.last_read))
+        .collect()
+}
+
+#[test]
+fn a_feed_and_its_progress_are_fetched_apart_and_revalidated() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let page = Arc::new(AtomicUsize::new(1));
+    let (server, cache) = (
+        split_server(Arc::clone(&page)),
+        TempDir::new().expect("tempdir"),
+    );
+    let browsing = catalog(&server, &cache);
+    let feed_url = url(&server, "/opds/recent");
+
+    let feed = browsing.feed(&feed_url).expect("served");
+    assert_eq!(last_reads(&feed), [Some(1), None]);
+    assert_eq!(
+        feed.books()
+            .next()
+            .and_then(|book| book.pages.as_ref()?.last_read_date.clone())
+            .as_deref(),
+        Some("2026-12-01T00:00:00Z")
+    );
+
+    page.store(2, Ordering::SeqCst);
+    let feed = browsing.feed(&feed_url).expect("served again");
+    assert_eq!(last_reads(&feed), [Some(2), None]);
+
+    let feed_requests: Vec<Option<String>> = server
+        .requests()
+        .iter()
+        .filter(|request| request.target == "/opds/recent")
+        .map(|request| request.header("if-none-match").map(str::to_owned))
+        .collect();
+    assert_eq!(feed_requests, [None, Some("\"feed\"".to_owned())]);
+
+    let fresh = catalog(&server, &cache)
+        .feed(&feed_url)
+        .expect("served from the kept body");
+    assert_eq!(fresh.books().count(), 2);
+}
+
+#[test]
+fn the_progress_of_a_feed_marks_its_books_only() {
+    use std::sync::atomic::AtomicUsize;
+    let page = Arc::new(AtomicUsize::new(99));
+    let (server, cache) = (split_server(page), TempDir::new().expect("tempdir"));
+    let feed = catalog(&server, &cache)
+        .feed(&url(&server, "/opds/recent"))
+        .expect("served");
+    assert_eq!(
+        last_reads(&feed),
+        [Some(2), None],
+        "clamped to the last page"
+    );
+}
+
+#[test]
+fn not_modified_without_an_etag_sent_is_not_taken_for_an_http_failure() {
+    let server = TestServer::http(|_| Response::status(304));
+    let cache = TempDir::new().expect("tempdir");
+    let error = catalog(&server, &cache)
+        .feed(&url(&server, "/opds/recent"))
+        .expect_err("nothing was kept to be unchanged");
+    assert!(matches!(error, RemoteError::Answer(_)), "{error:?}");
+}

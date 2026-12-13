@@ -311,6 +311,7 @@ impl App {
                 store: Rc::clone(&self.inner.store),
                 secrets: Arc::clone(&self.inner.secrets),
                 cache: Arc::clone(&self.inner.cache),
+                sync_activity: Arc::clone(&self.inner.sync_activity),
                 presentation: self.inner.presentation,
             };
             let inner = Rc::downgrade(&self.inner);
@@ -493,6 +494,7 @@ impl App {
     }
 
     fn launch_reader(&self, init: ReaderInit) {
+        let origin_kind = init.origin.clone();
         let (origin, inner) = (init.origin.clone(), Rc::downgrade(&self.inner));
         let controller = ReaderWindow::builder()
             .launch(init)
@@ -507,6 +509,7 @@ impl App {
         let window = controller.widget().clone();
         window.set_application(Some(&self.inner.gtk_app));
         let inner = Rc::downgrade(&self.inner);
+        let remote = matches!(origin_kind, BookOrigin::Remote(_));
         window.connect_close_request(move |window| {
             let window = window.clone();
             Inner::defer(&inner, move |inner| {
@@ -514,6 +517,9 @@ impl App {
                     .readers
                     .borrow_mut()
                     .retain(|reader| *reader.widget() != window);
+                if remote && let Some(library) = inner.library.borrow().as_ref() {
+                    library.emit(LibraryInput::RefreshProgress);
+                }
             });
             glib::Propagation::Proceed
         });

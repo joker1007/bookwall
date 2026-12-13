@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use reqwest::blocking::{Client, ClientBuilder, RequestBuilder, Response};
-use reqwest::header::CONTENT_TYPE;
+use reqwest::header::{CONTENT_TYPE, ETAG, IF_NONE_MATCH};
 use reqwest::{Method, StatusCode, redirect};
 use url::{Origin, Url};
 
@@ -57,6 +57,18 @@ impl From<reqwest::Error> for RemoteError {
 pub enum Verb {
     Put,
     Post,
+}
+
+/// Asks a Bookwall server to leave the reading progress out of a feed.
+const PROGRESS_HEADER: &str = "X-Bookwall-Progress";
+
+/// What a conditional request found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Revalidated {
+    /// Fetched anew, with the `ETag` it was given, if any.
+    Changed { body: String, etag: Option<String> },
+    /// Still the text tagged with the `ETag` sent.
+    Unchanged,
 }
 
 /// What signs requests to a server in.
@@ -125,6 +137,56 @@ impl Remote {
             credentials,
             server,
             public,
+        })
+    }
+
+    /// Fetches the text at `url` unless it is still the one tagged `etag`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the request fails.
+    pub fn revalidate(&self, url: &Url, etag: Option<&str>) -> Result<Revalidated, RemoteError> {
+        self.conditional(self.get(url), etag)
+    }
+
+    /// Fetches the feed at `url` unless it is still the one tagged `etag`.
+    ///
+    /// Bookwall servers are asked for it without the reading progress, which
+    /// is fetched on its own, so that the feed holds while books are read.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the request fails.
+    pub fn revalidate_feed(
+        &self,
+        url: &Url,
+        etag: Option<&str>,
+    ) -> Result<Revalidated, RemoteError> {
+        let request = self.get(url).header(PROGRESS_HEADER, "separate");
+        self.conditional(request, etag)
+    }
+
+    fn conditional(
+        &self,
+        mut request: RequestBuilder,
+        etag: Option<&str>,
+    ) -> Result<Revalidated, RemoteError> {
+        if let Some(etag) = etag {
+            request = request.header(IF_NONE_MATCH, etag);
+        }
+        let response = request.send()?;
+        if response.status() == StatusCode::NOT_MODIFIED {
+            return Ok(Revalidated::Unchanged);
+        }
+        let response = Self::checked(response)?;
+        let etag = response
+            .headers()
+            .get(ETAG)
+            .and_then(|etag| etag.to_str().ok())
+            .map(str::to_owned);
+        Ok(Revalidated::Changed {
+            body: response.text()?,
+            etag,
         })
     }
 
@@ -213,7 +275,10 @@ impl Remote {
     }
 
     fn send(&self, request: RequestBuilder) -> Result<Response, RemoteError> {
-        let response = request.send()?;
+        Self::checked(request.send()?)
+    }
+
+    fn checked(response: Response) -> Result<Response, RemoteError> {
         match response.status() {
             status if status.is_success() => Ok(response),
             StatusCode::UNAUTHORIZED => Err(RemoteError::Unauthorized),

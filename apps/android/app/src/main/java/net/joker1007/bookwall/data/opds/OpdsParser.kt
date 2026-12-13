@@ -27,6 +27,7 @@ class OpdsParser @Inject constructor() : FeedParser {
         var progressSyncTemplate: String? = null
         var favoritesHref: String? = null
         var collectionsHref: String? = null
+        var progressHref: String? = null
         val entries = mutableListOf<OpdsEntry>()
         val facets = mutableListOf<OpdsFacet>()
 
@@ -46,6 +47,7 @@ class OpdsParser @Inject constructor() : FeedParser {
                             rel == PROGRESS_SYNC_REL && href != null -> progressSyncTemplate = href
                             rel == FAVORITES_REL -> favoritesHref = href
                             rel == COLLECTIONS_REL -> collectionsHref = href
+                            rel == PROGRESS_REL -> progressHref = href
                         }
                     }
                 }
@@ -61,6 +63,7 @@ class OpdsParser @Inject constructor() : FeedParser {
             progressSyncTemplate = progressSyncTemplate,
             favoritesHref = favoritesHref,
             collectionsHref = collectionsHref,
+            progressHref = progressHref,
         )
     }
 
@@ -200,6 +203,7 @@ class OpdsParser @Inject constructor() : FeedParser {
         const val PROGRESS_SYNC_REL = "https://bookwall.joker1007.net/rel/progress-sync"
         const val FAVORITES_REL = "https://bookwall.joker1007.net/rel/favorites"
         const val COLLECTIONS_REL = "https://bookwall.joker1007.net/rel/collections"
+        const val PROGRESS_REL = "https://bookwall.joker1007.net/rel/progress"
         const val PSE_PAGE_TOKEN = "{pageNumber}"
         const val BOOK_ID_TOKEN = "{bookId}"
     }

@@ -256,3 +256,67 @@ fn a_book_is_added_to_favorites_and_to_a_collection() {
         );
     });
 }
+
+const SPLIT_RECENT: &str = r#"<title>Recent</title><id>urn:bookwall:recent</id>
+<link rel="https://bookwall.joker1007.net/rel/progress" href="/opds/recent?view=progress"/>
+<entry><title>Comic</title><id>urn:bookwall:book:1</id>
+  <pse:link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/1/pages/{pageNumber}"
+            pse:count="3"/></entry>"#;
+
+/// A server that gives the progress apart from its feeds and keeps the page
+/// sent to it last.
+fn split_server() -> TestServer {
+    let read = std::sync::Mutex::new(None::<u64>);
+    TestServer::http(
+        move |request| match (request.method.as_str(), request.target.as_str()) {
+            ("GET", "/opds") => feed(ROOT),
+            ("GET", "/opds/recent") => feed(SPLIT_RECENT),
+            ("GET", "/opds/recent?view=progress") => {
+                let read = *read.lock().expect("lock poisoned");
+                let progress: Vec<Value> = read
+                    .map(|page| json!({"book_id": 1, "current_page": page, "progress_fraction": 0.5}))
+                    .into_iter()
+                    .collect();
+                Response::new(
+                    "application/json",
+                    json!({"progress": progress}).to_string(),
+                )
+            }
+            ("PUT", "/opds/books/1/progress") => {
+                let sent: Value = serde_json::from_slice(&request.body).expect("a JSON document");
+                *read.lock().expect("lock poisoned") = sent["current_page"].as_u64();
+                Response::new("application/json", "{}")
+            }
+            ("GET", target) => match target.strip_prefix("/opds/books/1/pages/") {
+                Some(page) => {
+                    let page = page.parse().expect("a page number");
+                    Response::new("image/png", fixtures::page_png(page))
+                }
+                None => Response::status(404),
+            },
+            _ => Response::status(404),
+        },
+    )
+}
+
+#[test]
+fn the_feed_shows_what_was_read_once_the_reader_is_closed() {
+    AppRobot::run(|app| {
+        let (cwd, server) = (TempDir::new().expect("tempdir"), split_server());
+        app.launch(cwd.path(), &[]);
+        let library = browse(app, &server);
+        library.await_last_read("Comic", None);
+
+        library.open("Comic");
+        let reader = app.await_reading("Comic");
+        reader.go_to(2);
+        reader.close();
+
+        library.await_last_read("Comic", Some(2));
+        let feeds = server.requests();
+        let feeds = feeds
+            .iter()
+            .filter(|request| request.target == "/opds/recent");
+        assert_eq!(feeds.count(), 1, "the feed itself is not fetched again");
+    });
+}

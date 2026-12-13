@@ -4,16 +4,17 @@ use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bookwall_core::book::OpenBook;
-use bookwall_core::catalog::{BookFileError, Catalog, SortOrder};
+use bookwall_core::catalog::{BookFileError, Catalog, FeedProgress, SortOrder, progress_url};
 use bookwall_core::disk_cache::DiskCache;
 use bookwall_core::epub::EpubPosition;
 use bookwall_core::opds::{Book, Entry, Feed, FeedLinks};
 use bookwall_core::page::PageImage;
 use bookwall_core::server::{SecretStore, Server, ServerId};
 use bookwall_core::store::Store;
-use bookwall_core::sync::ProgressSync;
+use bookwall_core::sync::{ProgressSync, SyncActivity};
 use relm4::adw::prelude::*;
 use relm4::gtk::gio;
 use relm4::{Component, ComponentParts, ComponentSender, adw, gtk};
@@ -37,6 +38,8 @@ pub struct LibraryInit {
     pub secrets: Arc<dyn SecretStore>,
     /// Where pages, covers and books fetched from servers are kept.
     pub cache: Arc<DiskCache>,
+    /// The progress readers are sending to servers.
+    pub sync_activity: Arc<SyncActivity>,
     pub presentation: Presentation,
 }
 
@@ -95,6 +98,8 @@ pub enum LibraryInput {
     ToggleSidebar,
     /// Open a section of the sidebar, by its position in it.
     OpenSection(usize),
+    /// A book of a server was read: fetch again the progress the open feeds show.
+    RefreshProgress,
 }
 
 /// What the library asks the application to do.
@@ -132,6 +137,12 @@ pub enum LibraryCommand {
     /// Something the user asked of the server was done, or failed.
     Acted(String),
     Collections(Result<Vec<Collection>, String>),
+    ProgressLoaded {
+        page: u64,
+        /// The round of fetches it belongs to.
+        round: u64,
+        progress: Option<FeedProgress>,
+    },
     /// The feed that lists the libraries of the server being browsed.
     LibrariesLoaded {
         server: ServerId,
@@ -187,6 +198,10 @@ pub struct LibraryWindow {
     /// Messages to show briefly, oldest first.
     notices: Vec<String>,
     cache: Arc<DiskCache>,
+    sync_activity: Arc<SyncActivity>,
+    /// Counts the times the progress of the open feeds was asked for; only
+    /// the latest answers are shown.
+    progress_round: u64,
     browsing: Option<Browsing>,
     layout: Layout,
     covers: Rc<RefCell<Covers>>,
@@ -492,6 +507,9 @@ const SIDEBAR_PREFERENCE: &str = "catalog.sidebar";
 const FIRST_LIBRARY: &str = "first-library";
 /// How often the header bars catch up with what the disk cache holds.
 const CACHE_MEASURE_SECONDS: u32 = 2;
+/// How long the progress a closed reader sends is waited for before the
+/// library asks for it.
+const PROGRESS_SETTLE: Duration = Duration::from_secs(5);
 const EMPTY_PAGE: &str = "empty";
 const SERVERS_PAGE: &str = "servers";
 
@@ -535,6 +553,8 @@ impl Component for LibraryWindow {
             probes: 0,
             notices: Vec::new(),
             cache: init.cache,
+            sync_activity: init.sync_activity,
+            progress_round: 0,
             browsing: None,
             layout,
             covers: Rc::default(),
@@ -768,6 +788,7 @@ impl Component for LibraryWindow {
             LibraryInput::OpenEntry(entry) => self.open_entry(entry, &sender),
             LibraryInput::OpenFacet(facet) => self.open_facet(facet, &sender),
             LibraryInput::ReloadFeed => self.load_top_feed(&sender),
+            LibraryInput::RefreshProgress => self.refresh_progress(&sender),
             LibraryInput::CloseFeed => self.close_feed(None),
             LibraryInput::FeedClosed(page) => self.close_feed(Some(page)),
             LibraryInput::SetSort(order) => {
@@ -859,6 +880,19 @@ impl Component for LibraryWindow {
                 }
             },
             LibraryCommand::Acted(notice) => self.notices.push(notice),
+            LibraryCommand::ProgressLoaded {
+                page,
+                round,
+                progress,
+            } => {
+                let pages = self.browsing.as_mut().map(|b| b.pages.iter_mut());
+                if round == self.progress_round
+                    && let Some(progress) = progress
+                    && let Some(page) = pages.into_iter().flatten().find(|known| known.id == page)
+                {
+                    page.update_feed(|feed| progress.apply(feed));
+                }
+            }
             LibraryCommand::LibrariesLoaded { server, url, feed } => {
                 let browsed = self.browsing.as_ref().map(|b| b.server.id);
                 if browsed == Some(server) {
@@ -1114,6 +1148,42 @@ impl LibraryWindow {
             revision: 0,
         });
         self.load_top_feed(sender);
+    }
+
+    /// Fetches the progress of the books of every feed loaded, once what
+    /// readers are sending has arrived.
+    fn refresh_progress(&mut self, sender: &ComponentSender<Self>) {
+        let Some(browsing) = &self.browsing else {
+            return;
+        };
+        let Some(catalog) = browsing.catalog.clone() else {
+            return;
+        };
+        self.progress_round += 1;
+        let round = self.progress_round;
+        let feeds: Vec<(u64, url::Url)> = browsing
+            .pages
+            .iter()
+            .filter_map(|page| Some((page.id, progress_url(&page.url, page.feed()?)?)))
+            .collect();
+        for (page, url) in feeds {
+            let catalog = Arc::clone(&catalog);
+            let activity = Arc::clone(&self.sync_activity);
+            sender.spawn_oneshot_command(move || {
+                activity.wait_idle(PROGRESS_SETTLE);
+                let progress = catalog
+                    .feed_progress(&url)
+                    .inspect_err(
+                        |error| tracing::warn!(%error, "cannot fetch the progress of a feed"),
+                    )
+                    .ok();
+                LibraryCommand::ProgressLoaded {
+                    page,
+                    round,
+                    progress,
+                }
+            });
+        }
     }
 
     fn load_top_feed(&mut self, sender: &ComponentSender<Self>) {

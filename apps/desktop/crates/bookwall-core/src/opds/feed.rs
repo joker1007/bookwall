@@ -36,6 +36,9 @@ pub struct FeedLinks {
     pub favorites: Option<String>,
     /// The feed of a Bookwall server's collections.
     pub collections: Option<String>,
+    /// Where a Bookwall server gives the progress of this feed's books, when
+    /// the feed was asked for without it.
+    pub progress: Option<String>,
 }
 
 impl FeedLinks {

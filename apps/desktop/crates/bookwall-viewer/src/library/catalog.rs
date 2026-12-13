@@ -46,6 +46,10 @@ impl Layout {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one state per feed page opened; boxing it would gain nothing"
+)]
 pub enum FeedState {
     Loading,
     Loaded(Feed),
@@ -104,6 +108,14 @@ impl FeedPage {
             .into_iter()
             .map(|index| (index, &feed.entries[index]))
             .collect()
+    }
+
+    /// Changes the feed shown, when it has arrived.
+    pub(super) fn update_feed(&mut self, update: impl FnOnce(&mut Feed)) {
+        if let FeedState::Loaded(feed) = &mut self.state {
+            update(feed);
+            self.revision += 1;
+        }
     }
 
     pub(super) fn set_state(&mut self, state: FeedState) {
