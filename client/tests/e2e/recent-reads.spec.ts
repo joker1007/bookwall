@@ -17,7 +17,7 @@ test("the sidebar leads to the books read most recently", async ({ page, signup 
 
   const listRes = await page.request.get(`/api/books?library_id=${lib.id}`);
   const { books } = (await listRes.json()) as {
-    books: { id: number; title: string; file_format: string }[];
+    books: { id: number; file_format: string }[];
   };
   const cbz = books.find((b) => b.file_format === "cbz")!;
   const unread = books.find((b) => b.id !== cbz.id)!;
@@ -31,6 +31,6 @@ test("the sidebar leads to the books read most recently", async ({ page, signup 
 
   await expect(page).toHaveURL(/\/ui\/recent-reads$/);
   const main = page.getByRole("main");
-  await expect(main.getByRole("link", { name: cbz.title, exact: true }).first()).toBeVisible();
-  await expect(main.getByRole("link", { name: unread.title, exact: true })).toHaveCount(0);
+  await expect(main.locator(`a[href="/ui/books/${cbz.id}"]`).first()).toBeVisible();
+  await expect(main.locator(`a[href="/ui/books/${unread.id}"]`)).toHaveCount(0);
 });
