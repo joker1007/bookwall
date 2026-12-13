@@ -7,7 +7,16 @@ APP_ID := net.joker1007.bookwall.Viewer
 
 bindir := $(DESTDIR)$(PREFIX)/bin
 appdir := $(DESTDIR)$(PREFIX)/share/applications
-icondir := $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps
+hicolor := $(DESTDIR)$(PREFIX)/share/icons/hicolor
+icondir := $(hicolor)/scalable/apps
+
+# Only a theme directory with an index, such as /usr/share/icons/hicolor, has
+# an icon cache. Icons under ~/.local are found without one.
+define update-icon-cache
+	-if [ -f $(hicolor)/index.theme ]; then \
+		gtk4-update-icon-cache -q -f $(hicolor) 2>/dev/null || gtk-update-icon-cache -q -f $(hicolor); \
+	fi
+endef
 
 .PHONY: build install uninstall
 
@@ -19,9 +28,9 @@ install: build
 	install -Dm644 data/$(APP_ID).desktop $(appdir)/$(APP_ID).desktop
 	install -Dm644 data/$(APP_ID).svg $(icondir)/$(APP_ID).svg
 	-update-desktop-database $(appdir)
-	-gtk4-update-icon-cache -q -t -f $(DESTDIR)$(PREFIX)/share/icons/hicolor 2>/dev/null \
-		|| gtk-update-icon-cache -q -t -f $(DESTDIR)$(PREFIX)/share/icons/hicolor
+	$(update-icon-cache)
 
 uninstall:
 	rm -f $(bindir)/bookwall-viewer $(appdir)/$(APP_ID).desktop $(icondir)/$(APP_ID).svg
 	-update-desktop-database $(appdir)
+	$(update-icon-cache)
