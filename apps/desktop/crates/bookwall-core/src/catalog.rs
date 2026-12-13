@@ -21,9 +21,6 @@ pub(crate) const BOOK_FILE_EXTENSION: &str = "bin";
 /// How many feeds a split feed is followed through.
 const MAX_FEED_PARTS: usize = 50;
 
-/// One of the ways [`Remote`] fetches a text unless it is unchanged.
-type Revalidate = fn(&Remote, &Url, Option<&str>) -> Result<Revalidated, RemoteError>;
-
 /// A response kept with the `ETag` it was tagged with.
 struct KeptResponse {
     etag: String,
@@ -207,7 +204,11 @@ impl Catalog {
 
     /// The text at `url`, from the disk cache while the server says it is
     /// unchanged.
-    fn revalidated(&self, url: &Url, fetch: Revalidate) -> Result<String, RemoteError> {
+    fn revalidated(
+        &self,
+        url: &Url,
+        fetch: impl Fn(&Remote, &Url, Option<&str>) -> Result<Revalidated, RemoteError>,
+    ) -> Result<String, RemoteError> {
         let key = CacheKey::response(self.server, url.as_str());
         let kept = self.cache.get(&key).and_then(KeptResponse::decode);
         let etag = kept.as_ref().map(|kept| kept.etag.as_str());
