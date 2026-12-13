@@ -85,6 +85,12 @@ pub enum OpenError {
     },
     #[error("{} contains no images", .0.display())]
     Empty(PathBuf),
+    #[error("cannot open {}", path.display())]
+    Pdf {
+        path: PathBuf,
+        #[source]
+        source: crate::pdf::PdfError,
+    },
 }
 
 fn has_image_extension(name: &str) -> bool {

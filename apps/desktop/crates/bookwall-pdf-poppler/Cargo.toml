@@ -1,0 +1,22 @@
+[package]
+name = "bookwall-pdf-poppler"
+description = "PDF rendering for the Bookwall desktop viewer, through Poppler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Poppler is GPL: a binary that links this crate is distributed under the GPL.
+license = "GPL-2.0-or-later"
+publish.workspace = true
+
+[dependencies]
+bookwall-core.workspace = true
+cairo-rs = "0.22"
+gio = "0.22"
+poppler-rs = "0.26"
+
+[dev-dependencies]
+cairo-rs = { version = "0.22", features = ["pdf", "v1_16"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

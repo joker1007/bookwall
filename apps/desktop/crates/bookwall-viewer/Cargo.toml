@@ -9,13 +9,20 @@ publish.workspace = true
 
 [dependencies]
 bookwall-core.workspace = true
+bookwall-pdf-poppler = { workspace = true, optional = true }
 clap.workspace = true
 thiserror.workspace = true
 relm4.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[features]
+default = ["poppler"]
+# PDF support through Poppler, which makes the binary GPL-licensed.
+poppler = ["dep:bookwall-pdf-poppler"]
+
 [dev-dependencies]
+cairo-rs = { version = "0.22", features = ["pdf", "v1_16"] }
 image.workspace = true
 tempfile.workspace = true
 zip.workspace = true

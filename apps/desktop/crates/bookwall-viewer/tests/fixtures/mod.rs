@@ -25,6 +25,37 @@ fn page_png(index: usize) -> Vec<u8> {
     bytes.into_inner()
 }
 
+/// Writes a PDF of `pages` portrait pages, with an outline entry for each
+/// odd page and the even pages nested below them.
+pub fn write_pdf(path: &Path, pages: usize) {
+    use cairo::{Context, PDF_OUTLINE_ROOT, PdfOutline, PdfSurface};
+
+    let surface = PdfSurface::new(200.0, 300.0, path).expect("fixture is writable");
+    let context = Context::new(&surface).expect("a cairo context");
+    let mut chapter = PDF_OUTLINE_ROOT;
+    for page in 1..=pages {
+        let (parent, title) = if page % 2 == 1 {
+            (PDF_OUTLINE_ROOT, format!("Chapter {page}"))
+        } else {
+            (chapter, format!("Section {page}"))
+        };
+        let id = surface
+            .add_outline(parent, &title, &format!("page={page}"), PdfOutline::empty())
+            .expect("an outline entry");
+        if parent == PDF_OUTLINE_ROOT {
+            chapter = id;
+        }
+    }
+    for page in 0..pages {
+        let shade = 0.2 + 0.1 * (page % 8) as f64;
+        context.set_source_rgb(shade, shade, shade);
+        context.paint().expect("the page is painted");
+        context.show_page().expect("the page is emitted");
+    }
+    drop(context);
+    surface.finish();
+}
+
 /// Overwrites a page with a landscape image.
 pub fn write_wide_page(path: &Path) {
     let image = RgbImage::from_pixel(64, 16, Rgb([120, 120, 120]));

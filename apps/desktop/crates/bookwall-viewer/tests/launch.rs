@@ -13,9 +13,8 @@ fn books() -> TempDir {
     let dir = TempDir::new().expect("tempdir");
     fixtures::write_cbz(&dir.path().join("comic.cbz"), 20);
     fixtures::write_image_dir(&dir.path().join("scans"), 3);
-    for name in ["novel.epub", "paper.pdf"] {
-        fs::write(dir.path().join(name), b"").expect("fixture is writable");
-    }
+    fixtures::write_pdf(&dir.path().join("paper.pdf"), 4);
+    fs::write(dir.path().join("novel.epub"), b"").expect("fixture is writable");
     dir
 }
 
@@ -54,7 +53,7 @@ fn each_path_gets_its_own_reader() {
             .assert_no_pages();
         app.reader(1)
             .assert_book(LocalKind::Pdf, &books.path().join("paper.pdf"))
-            .assert_no_pages();
+            .assert_page(0, 4);
         app.reader(2)
             .assert_book(LocalKind::ImageDir, &books.path().join("scans"))
             .assert_page(0, 3);

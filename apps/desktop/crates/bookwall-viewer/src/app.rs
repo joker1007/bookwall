@@ -8,6 +8,7 @@ use std::rc::{Rc, Weak};
 use bookwall_core::config::ConfigFile;
 use bookwall_core::dirs::{AppDirs, PlatformDirs};
 use bookwall_core::local::{LocalBook, LocalTarget, ResolveError};
+use bookwall_core::pdf::PdfRenderer;
 use bookwall_core::source::OpenError;
 use bookwall_core::store::Store;
 use clap::Parser;
@@ -26,7 +27,7 @@ const DATABASE_FILE: &str = "bookwall.db";
 const CONFIG_FILE: &str = "config.toml";
 
 /// Keyboard shortcuts of the application and window actions.
-const DEFAULT_ACCELS: [(&str, &[&str]); 26] = [
+const DEFAULT_ACCELS: [(&str, &[&str]); 27] = [
     ("app.open-file", &["<Control>o"]),
     ("app.open-folder", &["<Control><Shift>o"]),
     ("app.quit", &["<Control>q"]),
@@ -49,6 +50,7 @@ const DEFAULT_ACCELS: [(&str, &[&str]); 26] = [
     ("win.nudge-offset", &["o"]),
     ("win.show-thumbnails", &["t"]),
     ("win.show-settings", &["comma"]),
+    ("win.show-toc", &["c"]),
     ("win.cycle-direction", &["d"]),
     ("win.cycle-spread-mode", &["s"]),
     ("win.cycle-fit-mode", &["w"]),
@@ -109,6 +111,16 @@ fn open_store(dirs: Option<&PlatformDirs>) -> Store {
     })
 }
 
+#[cfg(feature = "poppler")]
+fn pdf_renderer() -> Option<Box<dyn PdfRenderer>> {
+    Some(Box::new(bookwall_pdf_poppler::PopplerRenderer))
+}
+
+#[cfg(not(feature = "poppler"))]
+fn pdf_renderer() -> Option<Box<dyn PdfRenderer>> {
+    None
+}
+
 #[derive(Clone)]
 pub struct App {
     inner: Rc<Inner>,
@@ -119,6 +131,7 @@ struct Inner {
     presentation: Presentation,
     store: Rc<Store>,
     input: Rc<InputSettings>,
+    pdf: Option<Box<dyn PdfRenderer>>,
     library: RefCell<Option<Controller<LibraryWindow>>>,
     readers: RefCell<Vec<Controller<ReaderWindow>>>,
 }
@@ -148,6 +161,7 @@ impl App {
                 presentation,
                 store: Rc::new(store),
                 input: Rc::new(input),
+                pdf: pdf_renderer(),
                 library: RefCell::new(None),
                 readers: RefCell::new(Vec::new()),
             }),
@@ -238,7 +252,7 @@ impl App {
             return Ok(());
         }
 
-        let book = LocalBook::open(&target)?;
+        let book = LocalBook::open(&target, self.inner.pdf.as_deref())?;
         let init = ReaderInit {
             target,
             book,

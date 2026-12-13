@@ -6,6 +6,7 @@ pub mod dirs;
 pub mod local;
 pub mod natural_order;
 pub mod page;
+pub mod pdf;
 pub mod reader;
 pub mod source;
 pub mod store;

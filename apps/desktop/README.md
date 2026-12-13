@@ -6,12 +6,16 @@ Linux (Wayland) 向けのネイティブビューア。Bookwall サーバーの 
 
 - Rust + GTK4 / libadwaita (`relm4`)
 - `crates/bookwall-core`: GTK 非依存のコア (形式判定、ページソース、リーダーロジック、OPDS、永続化)
+- `crates/bookwall-pdf-poppler`: Poppler による PDF 描画 (コアの `PdfRenderer` の実装)
 - `crates/bookwall-viewer`: GTK アプリケーション本体
 
 ## ビルド要件
 
 - Rust 1.93 以上
 - GTK 4.14 以上 / libadwaita 1.5 以上の開発パッケージ
+- poppler-glib の開発パッケージ (PDF 対応。`--no-default-features` で外せる)
+
+Poppler は GPL のため、既定の構成でビルドしたバイナリは GPL で配布することになる。
 
 ```sh
 cargo build --release
@@ -64,3 +68,4 @@ show-thumbnails = []          # 割り当てなし
 - Phase 1: workspace 基盤、CLI、ウィンドウ管理、CI、Robot テスト基盤 ✅
 - Phase 2: ローカル画像リーダー (zip / cbz / 画像ディレクトリ / 単体画像)、キー・マウス操作、ページ先読みキャッシュ、書籍ごとの位置と設定の保存 ✅
 - Phase 3: 見開き・オフセット調整、表示モード (全体 / 高さ合わせ / 横長分割)、ズーム、ページスライダーとプレビュー、サムネイル一覧、クリック領域とキー割り当てのカスタマイズ ✅
+- Phase 4: ローカル PDF (ページ描画、目次ジャンプ) ✅

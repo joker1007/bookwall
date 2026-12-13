@@ -256,6 +256,33 @@ impl ReaderRobot {
         self
     }
 
+    /// Asserts the titles of the table of contents, each with its nesting depth.
+    pub fn assert_toc(&self, entries: &[(&str, usize)]) -> &Self {
+        let actual: Vec<(String, usize)> = self.inspect(|reader| {
+            let toc = reader.toc().iter();
+            toc.map(|entry| (entry.title.clone(), entry.depth))
+                .collect()
+        });
+        let actual: Vec<(&str, usize)> = actual
+            .iter()
+            .map(|(title, depth)| (title.as_str(), *depth))
+            .collect();
+        assert_eq!(actual, entries, "table of contents");
+        self
+    }
+
+    /// Waits until the current page is loaded and returns its pixel size.
+    pub fn await_page_size(&self) -> (i32, i32) {
+        let size = || {
+            self.inspect(|reader| {
+                let page = reader.session()?.current_page();
+                reader.page_size(page)
+            })
+        };
+        wait_until("the current page is loaded", || size().is_some());
+        size().expect("the page was just loaded")
+    }
+
     pub fn assert_thumbnail_grid_visible(&self, visible: bool) -> &Self {
         let actual = self.inspect(ReaderWindow::is_thumbnail_grid_visible);
         assert_eq!(actual, visible, "thumbnail grid visible");

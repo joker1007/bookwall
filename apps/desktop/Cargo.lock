@@ -85,10 +85,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookwall-pdf-poppler"
+version = "0.1.0"
+dependencies = [
+ "bookwall-core",
+ "cairo-rs",
+ "gio",
+ "poppler-rs",
+ "tempfile",
+]
+
+[[package]]
 name = "bookwall-viewer"
 version = "0.1.0"
 dependencies = [
  "bookwall-core",
+ "bookwall-pdf-poppler",
+ "cairo-rs",
  "clap",
  "image",
  "relm4",
@@ -1046,6 +1059,33 @@ dependencies = [
  "fdeflate",
  "flate2",
  "miniz_oxide 0.8.9",
+]
+
+[[package]]
+name = "poppler-rs"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d93d32751326b83aeba757236c7fd2f14ca65309e7b295ba54973fbba338bc43"
+dependencies = [
+ "cairo-rs",
+ "gio",
+ "glib",
+ "libc",
+ "poppler-sys-rs",
+]
+
+[[package]]
+name = "poppler-sys-rs"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdab38777c8ba413671b744fdc4a9239d440ff301ddd1d54abb550a4364d6a2e"
+dependencies = [
+ "cairo-sys-rs",
+ "gio-sys",
+ "glib-sys",
+ "gobject-sys",
+ "libc",
+ "system-deps 7.0.8",
 ]
 
 [[package]]

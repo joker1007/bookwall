@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+bookwall-pdf-poppler = { path = "crates/bookwall-pdf-poppler" }
 bookwall-core = { path = "crates/bookwall-core" }
 thiserror = "2"
 toml_edit = "0.25"

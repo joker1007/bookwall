@@ -2,6 +2,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bookwall_core::local::{LocalBook, LocalKind, LocalTarget};
+use bookwall_core::pdf::TocEntry;
 use bookwall_core::reader::{
     ClickZone, FitMode, Outcome, Placement, ReaderAction, ReaderSession, ReadingDirection, Side,
     Size, SpreadMode, StepSize,
@@ -20,6 +21,7 @@ use super::progress::ProgressSaver;
 use super::settings_panel::SettingsPanel;
 use super::thumbnail_grid::ThumbnailGrid;
 use super::thumbnails::{SharedThumbnails, ThumbnailLoaded, Thumbnails};
+use super::toc_panel::TocPanel;
 
 /// How long the slider's page preview stays after the slider stops moving.
 const SCRUB_PREVIEW_LINGER: Duration = Duration::from_millis(900);
@@ -47,6 +49,7 @@ pub struct ReaderWindow {
     scrub: Option<Scrub>,
     scrub_serial: u64,
     input: Rc<InputSettings>,
+    toc: Vec<TocEntry>,
     pages: Option<Pages>,
     thumbnails: Option<SharedThumbnails>,
 }
@@ -109,6 +112,8 @@ pub enum ReaderInput {
         dy: f32,
     },
     ToggleThumbnails,
+    /// An entry of the table of contents was picked, by its position.
+    OpenTocEntry(usize),
     /// A page was picked in the thumbnail grid.
     SelectThumbnail(usize),
     /// Make sure the thumbnail of a page is loaded.
@@ -173,6 +178,11 @@ impl ReaderWindow {
     #[must_use]
     pub fn scrub_preview(&self) -> Option<usize> {
         self.scrub.map(|scrub| scrub.page)
+    }
+
+    #[must_use]
+    pub fn toc(&self) -> &[TocEntry] {
+        &self.toc
     }
 
     /// The reading state of a book that is read page by page.
@@ -253,8 +263,14 @@ impl Component for ReaderWindow {
         window.set_content(Some(&toolbar));
         input::install_window_actions(&window, &sender);
 
+        let mut toc = Vec::new();
         let (pages, thumbnails, page_widgets) = match init.book {
-            LocalBook::Pages { source, start_page } => {
+            LocalBook::Pages {
+                source,
+                start_page,
+                toc: entries,
+            } => {
+                toc = entries;
                 let key = BookKey::local(&init.target.path);
                 let saved = init.store.reader_state(&key).unwrap_or_else(|error| {
                     tracing::warn!(%error, "cannot read the saved reader state");
@@ -285,20 +301,20 @@ impl Component for ReaderWindow {
                 toolbar.set_content(Some(&overlay));
                 toolbar.add_bottom_bar(&widgets.bottom_bar());
                 header.pack_end(widgets.settings.button());
-                let show_settings = gio::SimpleAction::new("show-settings", None);
-                show_settings.connect_activate({
-                    let button = widgets.settings.button().clone();
-                    move |_, _| button.popup()
-                });
-                window.add_action(&show_settings);
+                popup_action(&window, "show-settings", widgets.settings.button());
                 header.pack_end(&thumbnails_button());
+                if !toc.is_empty() {
+                    let panel = TocPanel::new(&toc, &sender);
+                    header.pack_start(panel.button());
+                    popup_action(&window, "show-toc", panel.button());
+                }
                 (
                     Some(Pages::new(source, session, saver)),
                     Some(thumbnails),
                     Some(widgets),
                 )
             }
-            LocalBook::Pdf(_) | LocalBook::Epub(_) => {
+            LocalBook::Epub(_) => {
                 let placeholder = adw::StatusPage::builder()
                     .title(&name)
                     .description(format!(
@@ -324,6 +340,7 @@ impl Component for ReaderWindow {
             scrub: None,
             scrub_serial: 0,
             input: init.input,
+            toc,
             pages,
             thumbnails,
         };
@@ -371,6 +388,11 @@ impl Component for ReaderWindow {
                     rested.input(ReaderInput::ScrubRested(serial));
                 });
                 self.update_pages(ReaderInput::GoTo(page), &sender);
+            }
+            ReaderInput::OpenTocEntry(index) => {
+                if let Some(page) = self.toc.get(index).and_then(|entry| entry.page) {
+                    self.update_pages(ReaderInput::GoTo(page), &sender);
+                }
             }
             ReaderInput::SelectThumbnail(page) => {
                 self.thumbnails_visible = false;
@@ -559,6 +581,7 @@ impl ReaderWindow {
             | ReaderInput::AssignClickZone(..)
             | ReaderInput::ToggleThumbnails
             | ReaderInput::SelectThumbnail(_)
+            | ReaderInput::OpenTocEntry(_)
             | ReaderInput::RequestThumbnail(_)
             | ReaderInput::Escape
             | ReaderInput::ToggleMenu
@@ -708,6 +731,16 @@ impl ScrubPreview {
             self.popover.popup();
         }
     }
+}
+
+/// Adds a window action that opens the popover of a header bar button.
+fn popup_action(window: &adw::ApplicationWindow, name: &str, button: &gtk::MenuButton) {
+    let action = gio::SimpleAction::new(name, None);
+    action.connect_activate({
+        let button = button.clone();
+        move |_, _| button.popup()
+    });
+    window.add_action(&action);
 }
 
 fn thumbnails_button() -> gtk::Button {
