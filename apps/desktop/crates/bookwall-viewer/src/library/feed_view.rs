@@ -484,6 +484,7 @@ impl CellFiller {
         ) else {
             return None;
         };
+        cell.reserve_height();
         let card = card.borrow::<Rc<Card>>();
         let kept = card
             .book
@@ -534,6 +535,11 @@ fn cell_factory(
                 }
             });
             cell.root.add_controller(menu);
+            cell.root.connect_map(move |root| {
+                if let Some(cell) = Cell::of(root.upcast_ref(), layout) {
+                    cell.reserve_height();
+                }
+            });
             item.set_child(Some(&cell.root));
         }
     });
@@ -692,7 +698,7 @@ impl Cell {
         let title = gtk::Label::builder()
             .wrap(true)
             .wrap_mode(pango::WrapMode::WordChar)
-            .lines(2)
+            .lines(3)
             .ellipsize(pango::EllipsizeMode::End)
             .build();
         match layout {
@@ -702,8 +708,8 @@ impl Cell {
                 let root = gtk::Box::builder()
                     .orientation(gtk::Orientation::Vertical)
                     .spacing(6)
-                    .margin_top(8)
-                    .margin_bottom(8)
+                    .margin_top(4)
+                    .margin_bottom(4)
                     .margin_start(8)
                     .margin_end(8)
                     .build();
@@ -743,8 +749,8 @@ impl Cell {
                 let root = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
                     .spacing(12)
-                    .margin_top(6)
-                    .margin_bottom(6)
+                    .margin_top(3)
+                    .margin_bottom(3)
                     .margin_start(12)
                     .margin_end(12)
                     .build();
@@ -801,6 +807,37 @@ impl Cell {
                     details: Some(details.downcast().ok()?),
                 })
             }
+        }
+    }
+
+    /// Makes the cell as tall as the tallest card would make it. The grid
+    /// estimates the rows it has not laid out from those it has, so cells of
+    /// one height keep its scrollbar steady.
+    fn reserve_height(&self) {
+        // Measured once styled, which it is only in a window.
+        if self.root.height_request() >= 0 || !self.root.is_mapped() {
+            return;
+        }
+        let title = self.title.label();
+        let progress = self.progress.is_visible();
+        let details = self
+            .details
+            .as_ref()
+            .map(|details| (details.label(), details.is_visible()));
+        self.title.set_label("M\nM\nM");
+        self.progress.set_visible(true);
+        if let Some(details) = &self.details {
+            details.set_label("M\nM\nM");
+            details.set_visible(true);
+        }
+        let (_, natural, _, _) = self.root.measure(gtk::Orientation::Vertical, -1);
+        let margins = self.root.margin_top() + self.root.margin_bottom();
+        self.root.set_height_request(natural - margins);
+        self.title.set_label(&title);
+        self.progress.set_visible(progress);
+        if let (Some(label), Some((text, visible))) = (&self.details, details) {
+            label.set_label(&text);
+            label.set_visible(visible);
         }
     }
 
