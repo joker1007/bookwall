@@ -21,14 +21,17 @@ pub(crate) const BOOK_FILE_EXTENSION: &str = "bin";
 /// How many feeds a split feed is followed through.
 const MAX_FEED_PARTS: usize = 50;
 
-/// A response kept with the ETag it was tagged with.
+/// One of the ways [`Remote`] fetches a text unless it is unchanged.
+type Revalidate = fn(&Remote, &Url, Option<&str>) -> Result<Revalidated, RemoteError>;
+
+/// A response kept with the `ETag` it was tagged with.
 struct KeptResponse {
     etag: String,
     body: String,
 }
 
 impl KeptResponse {
-    /// ETags hold no line breaks, so the first line is the ETag.
+    /// An `ETag` holds no line breaks, so the first line is the `ETag`.
     fn encode(etag: &str, body: &str) -> String {
         format!("{etag}\n{body}")
     }
@@ -154,7 +157,7 @@ impl Catalog {
     /// Fails when the first feed cannot be fetched. A continuation that fails
     /// ends the feed where it is.
     pub fn feed(&self, url: &Url) -> Result<Feed, RemoteError> {
-        let mut feed: Feed = self.revalidated(url)?.parse()?;
+        let mut feed: Feed = self.revalidated(url, Remote::revalidate_feed)?.parse()?;
         let mut part_url = url.clone();
         for _ in 1..MAX_FEED_PARTS {
             let Some(next) = feed.links.next.take() else {
@@ -164,7 +167,7 @@ impl Catalog {
                 break;
             };
             match self
-                .revalidated(&next_url)
+                .revalidated(&next_url, Remote::revalidate_feed)
                 .and_then(|body| Ok(body.parse::<Feed>()?))
             {
                 Ok(part) => {
@@ -193,7 +196,7 @@ impl Catalog {
     ///
     /// Fails when the progress cannot be fetched or read.
     pub fn feed_progress(&self, progress_url: &Url) -> Result<FeedProgress, RemoteError> {
-        let body = self.revalidated(progress_url)?;
+        let body = self.revalidated(progress_url, Remote::revalidate)?;
         let list: ProgressList =
             serde_json::from_str(&body).map_err(|error| RemoteError::Answer(error.into()))?;
         let books = list.progress.into_iter().map(|read| (read.book_id, read));
@@ -204,12 +207,12 @@ impl Catalog {
 
     /// The text at `url`, from the disk cache while the server says it is
     /// unchanged.
-    fn revalidated(&self, url: &Url) -> Result<String, RemoteError> {
+    fn revalidated(&self, url: &Url, fetch: Revalidate) -> Result<String, RemoteError> {
         let key = CacheKey::response(self.server, url.as_str());
         let kept = self.cache.get(&key).and_then(KeptResponse::decode);
         let etag = kept.as_ref().map(|kept| kept.etag.as_str());
-        match self.remote.revalidate(url, etag)? {
-            // Without a kept body no ETag was sent, so nothing can be unchanged.
+        match fetch(&self.remote, url, etag)? {
+            // Without a kept body no `ETag` was sent, so nothing can be unchanged.
             Revalidated::Unchanged => kept
                 .map(|kept| kept.body)
                 .ok_or_else(|| RemoteError::Answer("not modified, though no ETag was sent".into())),

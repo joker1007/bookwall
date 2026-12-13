@@ -532,7 +532,7 @@ const SPLIT_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   </entry>
 </feed>"#;
 
-/// Answers 304 to a request that carries the ETag its text was given.
+/// Answers 304 to a request that carries the `ETag` its text was given.
 fn tagged(request: &Request, etag: &str, response: Response) -> Response {
     if request.header("if-none-match") == Some(etag) {
         Response::status(304)
@@ -544,11 +544,9 @@ fn tagged(request: &Request, etag: &str, response: Response) -> Response {
 fn split_server(page: Arc<std::sync::atomic::AtomicUsize>) -> TestServer {
     use std::sync::atomic::Ordering;
     TestServer::http(move |request| {
-        if request.header("x-bookwall-progress") != Some("separate") {
-            return Response::status(400);
-        }
+        let separate = request.header("x-bookwall-progress") == Some("separate");
         match request.target.as_str() {
-            "/opds/recent" => tagged(request, "\"feed\"", Response::feed(SPLIT_FEED)),
+            "/opds/recent" if separate => tagged(request, "\"feed\"", Response::feed(SPLIT_FEED)),
             "/opds/recent?view=progress" => {
                 let page = page.load(Ordering::SeqCst);
                 let body = format!(

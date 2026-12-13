@@ -65,11 +65,9 @@ const PROGRESS_HEADER: &str = "X-Bookwall-Progress";
 /// What a conditional request found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Revalidated {
-    Changed {
-        body: String,
-        etag: Option<String>,
-    },
-    /// Still the text tagged with the ETag sent.
+    /// Fetched anew, with the `ETag` it was given, if any.
+    Changed { body: String, etag: Option<String> },
+    /// Still the text tagged with the `ETag` sent.
     Unchanged,
 }
 
@@ -144,14 +142,35 @@ impl Remote {
 
     /// Fetches the text at `url` unless it is still the one tagged `etag`.
     ///
-    /// Bookwall servers are asked for feeds without the reading progress,
-    /// which is fetched on its own, so that a feed holds while books are read.
-    ///
     /// # Errors
     ///
     /// Fails when the request fails.
     pub fn revalidate(&self, url: &Url, etag: Option<&str>) -> Result<Revalidated, RemoteError> {
-        let mut request = self.get(url).header(PROGRESS_HEADER, "separate");
+        self.conditional(self.get(url), etag)
+    }
+
+    /// Fetches the feed at `url` unless it is still the one tagged `etag`.
+    ///
+    /// Bookwall servers are asked for it without the reading progress, which
+    /// is fetched on its own, so that the feed holds while books are read.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the request fails.
+    pub fn revalidate_feed(
+        &self,
+        url: &Url,
+        etag: Option<&str>,
+    ) -> Result<Revalidated, RemoteError> {
+        let request = self.get(url).header(PROGRESS_HEADER, "separate");
+        self.conditional(request, etag)
+    }
+
+    fn conditional(
+        &self,
+        mut request: RequestBuilder,
+        etag: Option<&str>,
+    ) -> Result<Revalidated, RemoteError> {
         if let Some(etag) = etag {
             request = request.header(IF_NONE_MATCH, etag);
         }
