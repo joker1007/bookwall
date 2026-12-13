@@ -166,9 +166,27 @@ impl PageSource for RemotePageSource {
     }
 
     fn load_page(&self, index: usize) -> Result<PageImage, PageError> {
-        if let Some(file) = self.file.pages.get() {
-            return file.load_page(index);
+        match self.file.pages.get() {
+            Some(file) => file.load_page(index),
+            None => self.load_streamed(index, PageImage::decode),
         }
+    }
+
+    fn load_thumbnail(&self, index: usize, max_side: u32) -> Result<PageImage, PageError> {
+        match self.file.pages.get() {
+            Some(file) => file.load_thumbnail(index, max_side),
+            None => self.load_streamed(index, |bytes| PageImage::decode_thumbnail(bytes, max_side)),
+        }
+    }
+}
+
+impl RemotePageSource {
+    /// The page at `index` from the disk cache, or else from the server, decoded by `decode`.
+    fn load_streamed(
+        &self,
+        index: usize,
+        decode: impl Fn(&[u8]) -> Result<PageImage, PageError>,
+    ) -> Result<PageImage, PageError> {
         let count = self.page_count();
         if index >= count {
             return Err(PageError::OutOfRange { index, count });
@@ -177,25 +195,16 @@ impl PageSource for RemotePageSource {
         let cache = self.catalog.cache();
         let key = CacheKey::page(self.catalog.server(), &self.book_id, index);
         // A cached file that no longer decodes is fetched again.
-        let cached = cache
-            .get(&key)
-            .and_then(|bytes| PageImage::decode(&bytes).ok());
+        let cached = cache.get(&key).and_then(|bytes| decode(&bytes).ok());
         if let Some(image) = cached {
             return Ok(image);
         }
         let bytes = self.fetch(index)?;
-        let image = PageImage::decode(&bytes)?;
+        let image = decode(&bytes)?;
         if let Err(error) = cache.put(&key, &bytes) {
             tracing::warn!(%error, page = index, "cannot cache a page");
         }
         Ok(image)
-    }
-
-    fn load_thumbnail(&self, index: usize, max_side: u32) -> Result<PageImage, PageError> {
-        match self.file.pages.get() {
-            Some(file) => file.load_thumbnail(index, max_side),
-            None => Ok(self.load_page(index)?.into_thumbnail(max_side)),
-        }
     }
 }
 
