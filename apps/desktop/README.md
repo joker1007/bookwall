@@ -8,6 +8,7 @@ Linux (Wayland) 向けのネイティブビューア。Bookwall サーバーの 
 - `crates/bookwall-core`: GTK 非依存のコア (形式判定、ページソース、リーダーロジック、OPDS、永続化)
 - `crates/bookwall-pdf-poppler`: Poppler による PDF 描画 (コアの `PdfRenderer` の実装)
 - `crates/bookwall-viewer`: GTK アプリケーション本体
+- `crates/bookwall-test-support`: テスト用の HTTP / HTTPS サーバー
 - EPUB は Android アプリと共有の foliate-js リーダー (`apps/shared/foliate`) を WebKitGTK 上で動かす。コアの `epub` モジュールがそのプロトコルと状態を持つ
 
 ## ビルド要件
@@ -17,13 +18,16 @@ Linux (Wayland) 向けのネイティブビューア。Bookwall サーバーの 
 - poppler-glib の開発パッケージ (PDF 対応。feature `poppler`)
 - WebKitGTK 6.0 の開発パッケージ (EPUB 対応。feature `webkit`)
 
-どちらも既定で有効で、`--no-default-features --features webkit` のように個別に外せる。
+サーバーのパスワードは Secret Service (GNOME Keyring、KWallet など) に保存する (feature `keyring`)。
+
+これらの feature は既定で有効で、`--no-default-features --features webkit` のように個別に外せる。
 
 Poppler は GPL のため、既定の構成でビルドしたバイナリは GPL で配布することになる。
 
 ```sh
 cargo build --release
 cargo test       # UI テストは Wayland ディスプレイが必要 (ウィンドウは表示しない)
+cargo test -p bookwall-viewer --test keyring -- --ignored   # 実際のキーリングに書き込む
 cargo clippy --all-targets -- -D warnings
 ```
 
@@ -39,9 +43,14 @@ bookwall-viewer scans/                   # ディレクトリ直下の画像を�
 
 起動済みのインスタンスがある場合、新しいウィンドウはそのプロセスで開く。
 
+## サーバー
+
+ライブラリウィンドウから OPDS サーバーを登録する。認証は Basic 認証と API トークン (Bearer) に対応し、自己署名証明書はサーバーごとに許可できる。許可と認証情報はそのサーバーのホストとポートにだけ適用され、フィードが指す別ホストには使わない。
+
 ## データの保存先
 
-- 読書位置、書籍ごとの設定、EPUB の表示設定: `$XDG_DATA_HOME/bookwall/bookwall.db` (SQLite)
+- 読書位置、書籍ごとの設定、EPUB の表示設定、登録したサーバー: `$XDG_DATA_HOME/bookwall/bookwall.db` (SQLite)
+- サーバーのパスワードとトークン: デスクトップのキーリング。キーリングを使えない環境では起動中だけ保持する
 - クリック操作とキー割り当て: `$XDG_CONFIG_HOME/bookwall/config.toml`
 
 ## 設定ファイル
@@ -74,3 +83,4 @@ show-thumbnails = []          # 割り当てなし
 - Phase 3: 見開き・オフセット調整、表示モード (全体 / 高さ合わせ / 横長分割)、ズーム、ページスライダーとプレビュー、サムネイル一覧、クリック領域とキー割り当てのカスタマイズ ✅
 - Phase 4: ローカル PDF (ページ描画、目次ジャンプ) ✅
 - Phase 5: ローカル EPUB (配色・文字サイズ・縦書き/横書きの設定、目次、位置の保存) ✅
+- Phase 6: サーバーの登録・編集・削除と接続テスト、OPDS クライアント ✅

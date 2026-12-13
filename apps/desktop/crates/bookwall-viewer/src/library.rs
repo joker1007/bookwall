@@ -1,5 +1,8 @@
-//! The library window: servers, catalogs and recently opened local files.
+//! The window that lists servers and opens local books.
 
+mod server_dialog;
+mod servers;
 mod window;
 
-pub use window::LibraryWindow;
+pub use servers::{AuthChoice, Connection, ServerForm};
+pub use window::{Editor, LibraryInit, LibraryInput, LibraryWindow};

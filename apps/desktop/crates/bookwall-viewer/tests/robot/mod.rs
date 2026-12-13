@@ -3,6 +3,7 @@
 
 use std::panic::UnwindSafe;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -10,10 +11,12 @@ use bookwall_core::config::ConfigFile;
 use bookwall_core::epub::{EpubCommand, EpubSettings};
 use bookwall_core::local::LocalKind;
 use bookwall_core::reader::{BookSettings, ReaderSession, Shown};
+use bookwall_core::server::{MemorySecrets, SecretStore, Server, ServerId};
 use bookwall_core::store::Store;
 use bookwall_viewer::app::{App, Presentation};
 use bookwall_viewer::cli::Cli;
 use bookwall_viewer::input_settings::InputSettings;
+use bookwall_viewer::library::{Connection, LibraryInput, LibraryWindow, ServerForm};
 use bookwall_viewer::reader::{ReaderInput, ReaderWindow, SettingChange};
 use clap::Parser;
 use relm4::adw::prelude::*;
@@ -26,6 +29,7 @@ const WAIT_LIMIT: Duration = Duration::from_secs(10);
 pub struct AppRobot {
     app: App,
     gtk_app: adw::Application,
+    secrets: Arc<MemorySecrets>,
 }
 
 impl AppRobot {
@@ -73,9 +77,12 @@ impl AppRobot {
             let input = config.map_or_else(InputSettings::default, |path| {
                 InputSettings::load(ConfigFile::new(path))
             });
+            let secrets = Arc::new(MemorySecrets::new());
+            let shared: Arc<dyn SecretStore> = secrets.clone();
             let robot = AppRobot {
-                app: App::new(&gtk_app, Presentation::Hidden, store, input),
+                app: App::new(&gtk_app, Presentation::Hidden, store, input, shared),
                 gtk_app,
+                secrets,
             };
             scenario(&robot);
             for window in robot.gtk_app.windows() {
@@ -98,6 +105,28 @@ impl AppRobot {
         let result = self.app.dispatch(&cli, cwd);
         settle();
         result.map_err(|failures| failures.iter().map(ToString::to_string).collect())
+    }
+
+    /// The library window, which must be open.
+    pub fn library(&self) -> LibraryRobot<'_> {
+        assert!(self.app.is_library_open(), "the library window is open");
+        LibraryRobot { app: self }
+    }
+
+    /// Waits until the password or token kept for `server` is `secret`;
+    /// secrets are stored off the main thread.
+    pub fn await_secret(&self, server: ServerId, secret: Option<&str>) -> &Self {
+        wait_until(
+            &format!("the secret of server {server} is {secret:?}"),
+            || {
+                let kept = self
+                    .secrets
+                    .secret(server)
+                    .expect("memory secrets do not fail");
+                kept.as_deref() == secret
+            },
+        );
+        self
     }
 
     pub fn activate(&self, action: &str) -> &Self {
@@ -392,5 +421,79 @@ fn wait_until(what: &str, condition: impl Fn() -> bool) {
         if !context.iteration(false) {
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+/// Drives the library window.
+pub struct LibraryRobot<'a> {
+    app: &'a AppRobot,
+}
+
+impl LibraryRobot<'_> {
+    pub fn send(&self, input: LibraryInput) -> &Self {
+        self.app
+            .app
+            .with_library(|library| library.sender().emit(input))
+            .expect("the library window is still open");
+        settle();
+        self
+    }
+
+    fn inspect<R>(&self, inspect: impl FnOnce(&LibraryWindow) -> R) -> R {
+        self.app
+            .app
+            .with_library(|library| inspect(&library.model()))
+            .expect("the library window is still open")
+    }
+
+    pub fn servers(&self) -> Vec<Server> {
+        self.inspect(|library| library.servers().to_vec())
+    }
+
+    /// The only registered server.
+    pub fn server(&self) -> Server {
+        let servers = self.servers();
+        assert_eq!(servers.len(), 1, "registered servers: {servers:?}");
+        servers.into_iter().next().expect("one server")
+    }
+
+    /// Fills the editor in and saves it.
+    pub fn save(&self, form: ServerForm) -> &Self {
+        self.send(LibraryInput::SubmitServer(form))
+    }
+
+    pub fn assert_editor_open(&self, open: bool) -> &Self {
+        let actual = self.inspect(|library| library.editor().is_some());
+        assert_eq!(actual, open, "whether the server editor is open");
+        self
+    }
+
+    /// Asserts why the editor refused to save.
+    pub fn assert_editor_error(&self, error: &str) -> &Self {
+        let actual = self.inspect(|library| {
+            let editor = library.editor().expect("the server editor is open");
+            editor.error().map(str::to_owned)
+        });
+        assert_eq!(actual.as_deref(), Some(error));
+        self
+    }
+
+    /// Tests the connection of `form` and returns how it ended.
+    pub fn test_connection(&self, form: ServerForm) -> Connection {
+        self.send(LibraryInput::TestConnection(form));
+        let connection = || {
+            self.inspect(|library| {
+                let editor = library.editor().expect("the server editor is open");
+                editor.connection().clone()
+            })
+        };
+        wait_until("the connection test ends", || {
+            connection() != Connection::Testing
+        });
+        connection()
+    }
+
+    pub fn notices(&self) -> Vec<String> {
+        self.inspect(|library| library.notices().to_vec())
     }
 }

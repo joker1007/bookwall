@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::epub::{EpubPosition, EpubSettings, FontSize};
 use crate::reader::BookSettings;
+use crate::server::{Auth, CertificatePolicy, Server, ServerId, ServerProfile};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS reader_states (
@@ -25,12 +26,23 @@ CREATE TABLE IF NOT EXISTS epub_positions (
     fraction   REAL NOT NULL,
     updated_at INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS servers (
+    id                   INTEGER PRIMARY KEY,
+    name                 TEXT NOT NULL,
+    base_url             TEXT NOT NULL,
+    auth                 TEXT NOT NULL,
+    username             TEXT,
+    accept_invalid_certs INTEGER NOT NULL,
+    progress_sync        TEXT,
+    created_at           INTEGER NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS app_settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 ) STRICT;
 ";
 
+const INSTALLATION_ID: &str = "installation_id";
 const EPUB_THEME: &str = "epub.theme";
 const EPUB_FONT_SIZE: &str = "epub.font_size";
 const EPUB_WRITING_MODE: &str = "epub.writing_mode";
@@ -266,6 +278,134 @@ impl Store {
         Ok(())
     }
 
+    /// A random identifier of this database, made on first use. It tells this
+    /// installation's entries in a shared store, such as the keyring, from another's.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or written.
+    pub fn installation_id(&self) -> Result<String, StoreError> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value)
+             VALUES (?1, lower(hex(randomblob(16))))",
+            params![INSTALLATION_ID],
+        )?;
+        let id = self.connection.query_row(
+            "SELECT value FROM app_settings WHERE key = ?1",
+            params![INSTALLATION_ID],
+            |row| row.get(0),
+        )?;
+        Ok(id)
+    }
+
+    /// The registered servers, in the order they were added.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
+    pub fn servers(&self) -> Result<Vec<Server>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, base_url, auth, username, accept_invalid_certs, progress_sync
+             FROM servers ORDER BY id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(ServerRow {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                base_url: row.get(2)?,
+                auth: row.get(3)?,
+                username: row.get(4)?,
+                accept_invalid_certs: row.get(5)?,
+                progress_sync: row.get(6)?,
+            })
+        })?;
+        let mut servers = Vec::new();
+        for row in rows {
+            let row = row?;
+            let id = row.id;
+            match row.into_server() {
+                Some(server) => servers.push(server),
+                // Written by a version with rules this one does not know.
+                None => tracing::warn!(id, "skipping a stored server that is not valid"),
+            }
+        }
+        Ok(servers)
+    }
+
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
+    pub fn add_server(&self, profile: &ServerProfile) -> Result<ServerId, StoreError> {
+        let (auth, username) = auth_columns(profile.auth());
+        self.connection.execute(
+            "INSERT INTO servers (name, base_url, auth, username, accept_invalid_certs, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                profile.name(),
+                profile.base_url().as_str(),
+                auth,
+                username,
+                profile.certificates() == CertificatePolicy::AcceptInvalid,
+                unix_now(),
+            ],
+        )?;
+        Ok(ServerId::new(self.connection.last_insert_rowid()))
+    }
+
+    /// Replaces what the user entered for `server`. What was learned from the
+    /// server is forgotten, since the profile may now point somewhere else.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
+    pub fn update_server(
+        &self,
+        server: ServerId,
+        profile: &ServerProfile,
+    ) -> Result<(), StoreError> {
+        let (auth, username) = auth_columns(profile.auth());
+        self.connection.execute(
+            "UPDATE servers SET name = ?2, base_url = ?3, auth = ?4, username = ?5,
+                 accept_invalid_certs = ?6, progress_sync = NULL
+             WHERE id = ?1",
+            params![
+                server.value(),
+                profile.name(),
+                profile.base_url().as_str(),
+                auth,
+                username,
+                profile.certificates() == CertificatePolicy::AcceptInvalid,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Records where `server` syncs reading progress, as its root feed says.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
+    pub fn set_progress_sync(
+        &self,
+        server: ServerId,
+        template: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE servers SET progress_sync = ?2 WHERE id = ?1",
+            params![server.value(), template],
+        )?;
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
+    pub fn delete_server(&self, server: ServerId) -> Result<(), StoreError> {
+        self.connection
+            .execute("DELETE FROM servers WHERE id = ?1", params![server.value()])?;
+        Ok(())
+    }
+
     fn setting(&self, key: &str) -> Result<Option<String>, StoreError> {
         let value = self
             .connection
@@ -276,6 +416,52 @@ impl Store {
             )
             .optional()?;
         Ok(value)
+    }
+}
+
+const AUTH_NONE: &str = "none";
+const AUTH_BASIC: &str = "basic";
+const AUTH_BEARER: &str = "bearer";
+
+fn auth_columns(auth: &Auth) -> (&'static str, Option<&str>) {
+    match auth {
+        Auth::None => (AUTH_NONE, None),
+        Auth::Basic { username } => (AUTH_BASIC, Some(username)),
+        Auth::Bearer => (AUTH_BEARER, None),
+    }
+}
+
+struct ServerRow {
+    id: i64,
+    name: String,
+    base_url: String,
+    auth: String,
+    username: Option<String>,
+    accept_invalid_certs: bool,
+    progress_sync: Option<String>,
+}
+
+impl ServerRow {
+    fn into_server(self) -> Option<Server> {
+        let auth = match self.auth.as_str() {
+            AUTH_NONE => Auth::None,
+            AUTH_BASIC => Auth::Basic {
+                username: self.username?,
+            },
+            AUTH_BEARER => Auth::Bearer,
+            _ => return None,
+        };
+        let certificates = if self.accept_invalid_certs {
+            CertificatePolicy::AcceptInvalid
+        } else {
+            CertificatePolicy::Verify
+        };
+        let profile = ServerProfile::new(&self.name, &self.base_url, auth, certificates).ok()?;
+        Some(Server {
+            id: ServerId::new(self.id),
+            profile,
+            progress_sync: self.progress_sync,
+        })
     }
 }
 
@@ -338,6 +524,77 @@ mod tests {
         };
         store.save_epub_settings(chosen).expect("writable");
         assert_eq!(store.epub_settings().expect("readable"), chosen);
+    }
+
+    #[test]
+    fn the_installation_id_is_made_once() {
+        let store = Store::in_memory().expect("store");
+        let id = store.installation_id().expect("made");
+        assert_eq!(id.len(), 32);
+        assert_eq!(store.installation_id().expect("read"), id);
+        let other = Store::in_memory().expect("store");
+        assert_ne!(other.installation_id().expect("made"), id);
+    }
+
+    #[test]
+    fn servers_are_added_changed_and_deleted() {
+        let store = Store::in_memory().expect("store");
+        let home = ServerProfile::new(
+            "Home",
+            "https://books.example/opds",
+            Auth::Basic {
+                username: "reader".to_owned(),
+            },
+            CertificatePolicy::AcceptInvalid,
+        )
+        .expect("valid");
+        let work = ServerProfile::new(
+            "Work",
+            "http://10.0.0.2:3000/opds",
+            Auth::Bearer,
+            CertificatePolicy::Verify,
+        )
+        .expect("valid");
+        let home_id = store.add_server(&home).expect("added");
+        let work_id = store.add_server(&work).expect("added");
+        store
+            .set_progress_sync(home_id, Some("/opds/books/{bookId}/progress"))
+            .expect("recorded");
+
+        let servers = store.servers().expect("listed");
+        assert_eq!(
+            servers,
+            [
+                Server {
+                    id: home_id,
+                    profile: home,
+                    progress_sync: Some("/opds/books/{bookId}/progress".to_owned()),
+                },
+                Server {
+                    id: work_id,
+                    profile: work.clone(),
+                    progress_sync: None,
+                },
+            ]
+        );
+
+        let moved = ServerProfile::new(
+            "Home",
+            "https://other.example/opds",
+            Auth::None,
+            CertificatePolicy::Verify,
+        )
+        .expect("valid");
+        store.update_server(home_id, &moved).expect("updated");
+        store.delete_server(work_id).expect("deleted");
+        assert_eq!(
+            store.servers().expect("listed"),
+            [Server {
+                id: home_id,
+                profile: moved,
+                progress_sync: None,
+            }]
+        );
     }
 
     #[test]

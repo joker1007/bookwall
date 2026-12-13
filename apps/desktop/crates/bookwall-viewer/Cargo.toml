@@ -13,19 +13,24 @@ bookwall-pdf-poppler = { workspace = true, optional = true }
 clap.workspace = true
 include_dir = { version = "0.7", optional = true }
 thiserror.workspace = true
+oo7 = { version = "0.7", optional = true }
 relm4.workspace = true
+tokio = { version = "1", features = ["rt"], optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 webkit6 = { version = "0.6", optional = true }
 
 [features]
-default = ["poppler", "webkit"]
+default = ["keyring", "poppler", "webkit"]
+# Server passwords in the desktop keyring, through the Secret Service.
+keyring = ["dep:oo7", "dep:tokio"]
 # PDF support through Poppler, which makes the binary GPL-licensed.
 poppler = ["dep:bookwall-pdf-poppler"]
 # EPUB support through WebKitGTK.
 webkit = ["dep:include_dir", "dep:webkit6"]
 
 [dev-dependencies]
+bookwall-test-support.workspace = true
 cairo-rs = { version = "0.22", features = ["pdf", "v1_16"] }
 image.workspace = true
 tempfile.workspace = true

@@ -4,11 +4,13 @@ use std::cell::RefCell;
 use std::fmt;
 use std::path::Path;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use bookwall_core::config::ConfigFile;
 use bookwall_core::dirs::{AppDirs, PlatformDirs};
 use bookwall_core::local::{LocalBook, LocalTarget, ResolveError};
 use bookwall_core::pdf::PdfRenderer;
+use bookwall_core::server::{MemorySecrets, SecretStore};
 use bookwall_core::source::OpenError;
 use bookwall_core::store::Store;
 use clap::Parser;
@@ -18,8 +20,9 @@ use relm4::{Component, ComponentController, Controller, RelmApp, adw, gtk};
 
 use crate::cli::Cli;
 use crate::input_settings::InputSettings;
-use crate::library::LibraryWindow;
+use crate::library::{LibraryInit, LibraryWindow};
 use crate::reader::{ReaderInit, ReaderWindow};
+use crate::secrets::platform_secrets;
 
 pub const APP_ID: &str = "net.joker1007.bookwall.Viewer";
 
@@ -27,11 +30,12 @@ const DATABASE_FILE: &str = "bookwall.db";
 const CONFIG_FILE: &str = "config.toml";
 
 /// Keyboard shortcuts of the application and window actions.
-const DEFAULT_ACCELS: [(&str, &[&str]); 27] = [
+const DEFAULT_ACCELS: [(&str, &[&str]); 28] = [
     ("app.open-file", &["<Control>o"]),
     ("app.open-folder", &["<Control><Shift>o"]),
     ("app.quit", &["<Control>q"]),
     ("window.close", &["<Control>w"]),
+    ("win.add-server", &["<Control>n"]),
     ("win.toggle-fullscreen", &["F11", "f"]),
     ("win.toggle-menu", &["m"]),
     ("win.next-page", &["space", "Page_Down", "Down"]),
@@ -85,12 +89,15 @@ pub fn run() -> glib::ExitCode {
     let input = dirs.as_ref().map_or_else(InputSettings::default, |dirs| {
         InputSettings::load(ConfigFile::new(dirs.config_dir().join(CONFIG_FILE)))
     });
-    let app = App::new(
-        &gtk_app,
-        Presentation::Visible,
-        open_store(dirs.as_ref()),
-        input,
-    );
+    let store = open_store(dirs.as_ref());
+    let secrets = match store.installation_id() {
+        Ok(installation) => platform_secrets(&installation),
+        Err(error) => {
+            tracing::warn!(%error, "server passwords will not be kept after this run");
+            Arc::new(MemorySecrets::new())
+        }
+    };
+    let app = App::new(&gtk_app, Presentation::Visible, store, input, secrets);
     gtk_app.connect_command_line(move |_, command_line| app.handle_command_line(command_line));
     gtk_app.run()
 }
@@ -132,6 +139,7 @@ struct Inner {
     presentation: Presentation,
     store: Rc<Store>,
     input: Rc<InputSettings>,
+    secrets: Arc<dyn SecretStore>,
     pdf: Option<Box<dyn PdfRenderer>>,
     library: RefCell<Option<Controller<LibraryWindow>>>,
     readers: RefCell<Vec<Controller<ReaderWindow>>>,
@@ -153,6 +161,7 @@ impl App {
         presentation: Presentation,
         store: Store,
         input: InputSettings,
+        secrets: Arc<dyn SecretStore>,
     ) -> Self {
         // Components look the application up through relm4's global.
         let _: RelmApp<()> = RelmApp::from_app(gtk_app.clone());
@@ -162,6 +171,7 @@ impl App {
                 presentation,
                 store: Rc::new(store),
                 input: Rc::new(input),
+                secrets,
                 pdf: pdf_renderer(),
                 library: RefCell::new(None),
                 readers: RefCell::new(Vec::new()),
@@ -211,7 +221,12 @@ impl App {
     pub fn show_library(&self) {
         let mut library = self.inner.library.borrow_mut();
         let controller = library.get_or_insert_with(|| {
-            let controller = LibraryWindow::builder().launch(()).detach();
+            let init = LibraryInit {
+                store: Rc::clone(&self.inner.store),
+                secrets: Arc::clone(&self.inner.secrets),
+                presentation: self.inner.presentation,
+            };
+            let controller = LibraryWindow::builder().launch(init).detach();
             let window = controller.widget();
             window.set_application(Some(&self.inner.gtk_app));
             let inner = Rc::downgrade(&self.inner);
@@ -227,6 +242,14 @@ impl App {
     #[must_use]
     pub fn is_library_open(&self) -> bool {
         self.inner.library.borrow().is_some()
+    }
+
+    /// Runs `inspect` on the library window, if it is open.
+    pub fn with_library<R>(
+        &self,
+        inspect: impl FnOnce(&Controller<LibraryWindow>) -> R,
+    ) -> Option<R> {
+        self.inner.library.borrow().as_ref().map(inspect)
     }
 
     /// Runs `inspect` over the open reader windows, oldest first.
@@ -328,8 +351,13 @@ impl App {
             .build();
         let quit = gio::ActionEntry::builder("quit")
             .activate(|gtk_app: &adw::Application, _, _| {
+                // Closing lets each window save its state first.
                 for window in gtk_app.windows() {
                     window.close();
+                }
+                // A window with a dialog open closes the dialog instead.
+                if !gtk_app.windows().is_empty() {
+                    gtk_app.quit();
                 }
             })
             .build();
