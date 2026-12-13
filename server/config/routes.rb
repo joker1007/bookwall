@@ -71,6 +71,8 @@ Rails.application.routes.draw do
     get "/libraries/:library_id", to: "feeds#library", as: :library
     get "/series", to: "feeds#series_index", as: :series_index
     get "/series/:series_id", to: "feeds#series_show", as: :series
+    get "/authors", to: "feeds#authors_index", as: :authors_index
+    get "/authors/:author_id", to: "feeds#author_show", as: :author
     get "/tags", to: "feeds#tags_index", as: :tags_index
     get "/tags/:tag_id", to: "feeds#tag_show", as: :tag
     get "/collections", to: "feeds#collections_index", as: :collections_index

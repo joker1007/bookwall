@@ -410,6 +410,49 @@ RSpec.describe "Opds::Feeds", type: :request do
     end
   end
 
+  describe "GET /opds/authors" do
+    it "lists the authors of accessible books, each pointing at their books feed" do
+      book = create(:book, library: library, file_path: "a.cbz")
+      adams = create(:author, name: "Adams")
+      baker = create(:author, name: "Baker")
+      book.authors << baker << adams
+      create(:author, name: "Nobody")
+
+      get "/opds/authors", headers: {"Authorization" => auth_header}
+
+      expect(response).to have_http_status(:ok)
+      doc = Nokogiri::XML(response.body)
+      ns = {"atom" => "http://www.w3.org/2005/Atom"}
+      expect(doc.xpath("//atom:entry/atom:title", ns).map(&:text)).to eq(%w[Adams Baker])
+      links = doc.xpath("//atom:entry/atom:link[@rel='subsection']", ns).map { |l| l["href"] }
+      expect(links).to eq(["/opds/authors/#{adams.id}", "/opds/authors/#{baker.id}"])
+    end
+  end
+
+  describe "GET /opds/authors/:id" do
+    it "lists only the books by the author" do
+      adams = create(:author, name: "Adams")
+      written = create(:book, library: library, title: "Written", file_path: "written.cbz")
+      written.authors << adams
+      create(:book, library: library, title: "Other", file_path: "other.cbz")
+
+      get "/opds/authors/#{adams.id}", headers: {"Authorization" => auth_header}
+
+      expect(response).to have_http_status(:ok)
+      doc = Nokogiri::XML(response.body)
+      ns = {"atom" => "http://www.w3.org/2005/Atom"}
+      expect(doc.xpath("//atom:entry/atom:title", ns).map(&:text)).to eq(["Written"])
+    end
+
+    it "does not show an author only of books the user cannot access" do
+      hidden = create(:author, name: "Hidden")
+
+      get "/opds/authors/#{hidden.id}", headers: {"Authorization" => auth_header}
+
+      expect(response).to have_http_status(:not_found)
+    end
+  end
+
   describe "GET /opds/tags" do
     it "lists every tag as a navigation entry pointing at its books feed" do
       manga = create(:tag, name: "manga")
@@ -466,6 +509,18 @@ RSpec.describe "Opds::Feeds", type: :request do
       ns = {"atom" => "http://www.w3.org/2005/Atom"}
       hrefs = doc.xpath("//atom:entry/atom:link", ns).map { |l| l["href"] }
       expect(hrefs).to include("/opds/recent-reads")
+    end
+
+    it "gives each subsection the id of the feed it leads to" do
+      get "/opds", headers: {"Authorization" => auth_header}
+
+      doc = Nokogiri::XML(response.body)
+      ns = {"atom" => "http://www.w3.org/2005/Atom"}
+      ids = doc.xpath("//atom:entry/atom:id", ns).map(&:text)
+      expect(ids).to eq(%w[
+        urn:bookwall:recent urn:bookwall:recent-reads urn:bookwall:favorites urn:bookwall:libraries
+        urn:bookwall:series urn:bookwall:authors urn:bookwall:tags urn:bookwall:collections
+      ])
     end
   end
 
