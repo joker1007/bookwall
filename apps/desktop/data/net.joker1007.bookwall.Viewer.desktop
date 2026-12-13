@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Bookwall Viewer
+GenericName=E-book Viewer
+GenericName[ja]=電子書籍ビューア
+Comment=Read comics, EPUB and PDF books from Bookwall servers and local files
+Comment[ja]=Bookwall サーバーやローカルの漫画・EPUB・PDF を読む
+Exec=bookwall-viewer %F
+Icon=net.joker1007.bookwall.Viewer
+Terminal=false
+StartupNotify=true
+Categories=Office;Viewer;
+Keywords=ebook;comic;manga;cbz;epub;pdf;opds;
+MimeType=application/vnd.comicbook+zip;application/x-cbz;application/zip;application/epub+zip;application/pdf;inode/directory;image/jpeg;image/png;image/webp;image/gif;

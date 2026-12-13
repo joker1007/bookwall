@@ -39,6 +39,14 @@ android {
         }
     }
 
+    // The foliate reader is shared with the desktop viewer; everything under
+    // apps/shared is packaged as an asset.
+    sourceSets {
+        getByName("main") {
+            assets.srcDir("../../shared")
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"

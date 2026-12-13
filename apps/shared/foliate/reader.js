@@ -1,11 +1,13 @@
-// Glue between the native Android host and foliate-js. Exposes window.foliateGlue
-// (Kotlin -> JS via evaluateJavascript) and calls window.AndroidBridge (JS -> Kotlin
-// via @JavascriptInterface). Mirrors the web reader's foliate usage
+// Glue between a native host and foliate-js, shared by the Android app and the
+// desktop viewer. Exposes window.foliateGlue (host -> JS by evaluating script)
+// and calls the host's bridge (JS -> host): window.AndroidBridge, a
+// @JavascriptInterface object, on Android; window.BookwallBridge, injected by
+// the host, elsewhere. Mirrors the web reader's foliate usage
 // (client/src/components/reader/EpubReaderView.tsx) so CFIs are interoperable.
 
 import { buildBookStyles, pageBackground } from "./reader-styles.js";
 
-const bridge = () => window.AndroidBridge;
+const bridge = () => window.AndroidBridge ?? window.BookwallBridge;
 const SWIPE_THRESHOLD_PX = 40;
 
 const state = {
@@ -67,6 +69,11 @@ async function openBook(epubUrl, initialCfi) {
           // ignore
         }
       }
+    });
+
+    view.addEventListener("load", (e) => {
+      const doc = e.detail?.doc;
+      if (doc && pointerSelects()) installDocumentTaps(doc);
     });
 
     view.addEventListener("load", (e) => {
@@ -151,9 +158,46 @@ function simplifyToc(items) {
   return out;
 }
 
+// A host whose pointer is a mouse lets it select the book's text: taps are
+// then read off the book's own documents, not off a layer above them.
+const pointerSelects = () => window.bookwallTextSelection === true;
+
+const zoneAt = (x) => {
+  const w = window.innerWidth;
+  return x < w / 3 ? "left" : x > (w * 2) / 3 ? "right" : "center";
+};
+
+const hasSelection = (doc) => {
+  const selection = doc.getSelection();
+  return !!selection && !selection.isCollapsed;
+};
+
+function installDocumentTaps(doc) {
+  let selected = false;
+  doc.addEventListener("pointerdown", () => {
+    selected = hasSelection(doc);
+  });
+  doc.addEventListener("click", (e) => {
+    // A click that made or dropped a selection, or followed a link, is no tap.
+    if (e.button !== 0 || selected || hasSelection(doc)) return;
+    if (e.target?.closest?.("a[href]")) return;
+    const frame = doc.defaultView?.frameElement;
+    const left = frame ? frame.getBoundingClientRect().left : 0;
+    bridge()?.onTap(zoneAt(left + e.clientX));
+  });
+}
+
 function installTapLayer() {
   const layer = document.getElementById("taplayer");
   if (!layer) return;
+  if (pointerSelects()) {
+    layer.remove();
+    // The margins around the book's documents.
+    document.getElementById("root")?.addEventListener("click", (e) => {
+      if (e.button === 0) bridge()?.onTap(zoneAt(e.clientX));
+    });
+    return;
+  }
   let startX = 0;
   let startY = 0;
   let moved = false;
@@ -201,6 +245,11 @@ window.foliateGlue = {
   goTo: (href) => state.view?.goTo?.(href),
   goToCfi: (cfi) => state.view?.init?.({ lastLocation: cfi }),
   goToFraction: (f) => state.view?.goToFraction?.(f),
+  selectedText: () =>
+    (state.view?.renderer?.getContents?.() ?? [])
+      .map(({ doc }) => doc?.getSelection()?.toString() ?? "")
+      .filter(Boolean)
+      .join("\n"),
   setStyles: (json) => {
     try {
       state.settings = { ...state.settings, ...JSON.parse(json) };

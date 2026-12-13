@@ -8,6 +8,7 @@ import {
   Tag as TagIcon,
   Bookmark,
   Heart,
+  History,
   Settings,
   type LucideIcon,
 } from "lucide-react";
@@ -23,6 +24,7 @@ interface NavItem {
 
 const NAV: NavItem[] = [
   { to: "/", labelKey: "nav.home", icon: Home, end: true },
+  { to: "/recent-reads", labelKey: "nav.recentReads", icon: History },
   { to: "/series", labelKey: "nav.series", icon: Layers },
   { to: "/authors", labelKey: "nav.authors", icon: Users },
   { to: "/tags", labelKey: "nav.tags", icon: TagIcon },

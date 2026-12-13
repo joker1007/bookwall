@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+bookwall-pdf-poppler = { path = "crates/bookwall-pdf-poppler" }
+bookwall-core = { path = "crates/bookwall-core" }
+bookwall-test-support = { path = "crates/bookwall-test-support" }
+thiserror = "2"
+toml_edit = "0.25"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+clap = { version = "4.6", features = ["derive"] }
+tempfile = "3"
+directories = "6"
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+quick-xml = "0.42"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "gzip", "json", "rustls"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+url = "2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+relm4 = { version = "0.11", features = ["libadwaita", "gnome_46"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

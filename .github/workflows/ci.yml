@@ -94,6 +94,47 @@ jobs:
       - name: Type check and build
         run: pnpm build
 
+  desktop:
+    name: Desktop (fmt / clippy / test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v7
+
+      # weston gives the UI tests a headless Wayland display.
+      - name: Install GTK, libadwaita and weston
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libpoppler-glib-dev libwebkitgtk-6.0-dev weston desktop-file-utils
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/desktop/target
+          key: desktop-cargo-${{ hashFiles('apps/desktop/Cargo.lock') }}
+          restore-keys: desktop-cargo-
+
+      - name: rustfmt
+        run: cargo fmt --check
+
+      - name: Validate the desktop entry
+        run: desktop-file-validate data/net.joker1007.bookwall.Viewer.desktop
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          weston --backend=headless --socket=bookwall-ci &
+          timeout 30 sh -c 'until [ -S "$XDG_RUNTIME_DIR/bookwall-ci" ]; do sleep 0.2; done'
+          WAYLAND_DISPLAY=bookwall-ci cargo test --locked
+
   e2e:
     name: E2E (Playwright)
     runs-on: ubuntu-latest

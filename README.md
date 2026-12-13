@@ -1,6 +1,6 @@
 # Bookwall
 
-E-book management with a web-based reader (Rails + React) and a companion Android reader app.
+E-book management with a web-based reader (Rails + React), a companion Android reader app, and a Linux desktop viewer.
 
 [日本語版 README はこちら / Japanese README](./README-ja.md)
 
@@ -28,6 +28,7 @@ ffmpeg -y -i client/test-results/tour-Bookwall-guided-tour-desktop-chromium/vide
 | [`server/`](server/) | API + OPDS delivery, SQLite + Active Storage, book scanner, authentication | Rails 8.1 / Ruby 4.0 / Falcon / Thruster / SQLite (FTS5) / SolidQueue |
 | [`client/`](client/) | SPA mounted under `/ui`. Book list / detail / search / favorites / collections / settings / Web Reader | Vite + React 19 + TypeScript / Tailwind v4 / shadcn/ui / React Router / TanStack Query / Zustand / foliate-js / PDF.js |
 | [`apps/android/`](apps/android/) | OPDS reader app: catalog browsing, streaming + offline reading, two-way progress sync | Kotlin / Jetpack Compose / Hilt / Room / WorkManager / Coil / foliate-js (WebView) |
+| [`apps/desktop/`](apps/desktop/) | Linux (Wayland) viewer: OPDS catalog browsing and streaming, local files, progress sync | Rust / GTK4 / libadwaita / relm4 / Poppler / foliate-js (WebKitGTK) |
 
 ## Features
 
@@ -71,6 +72,11 @@ ffmpeg -y -i client/test-results/tour-Bookwall-guided-tour-desktop-chromium/vide
 - **OPDS client**: Register multiple servers (Basic auth / self-signed certificates), browse catalogs with sort / filter / tag facets.
 - **Readers**: Image books stream via OPDS-PSE (spread view, RTL, thumbnail grid for jumping to a page); EPUB renders in the same foliate-js engine as the web reader, so CFI progress is interchangeable.
 - **Offline cache**: Background downloads with a size limit, a downloads screen that works fully offline, and auto-caching of books you read. Progress recorded offline syncs back when connectivity returns.
+
+### Desktop viewer
+- **OPDS client**: Register multiple servers (Basic auth / API token / self-signed certificates), browse catalogs in a grid or a list with sorting and the feed's facets, and add books to favorites or a collection.
+- **Local files**: Open zip / cbz / epub / pdf files, image directories, or a single image straight from the command line or the file manager.
+- **Readers**: Spread view, RTL, zoom, a thumbnail grid, and configurable keys and click zones; EPUB renders in the same foliate-js engine as the web reader. Positions sync with the server both ways, and advancing past the last page opens the next book.
 
 ## Development
 
@@ -183,7 +189,9 @@ bookwall/
 ├── server/               # Rails 8.1 API + OPDS. See server/README.md
 ├── client/               # Vite + React + TS SPA. See client/README.md
 └── apps/
-    └── android/          # Android OPDS reader app. See apps/android/README.md
+    ├── android/          # Android OPDS reader app. See apps/android/README.md
+    ├── desktop/          # Linux desktop viewer. See apps/desktop/README.md
+    └── shared/           # foliate-js reader shared by the Android and desktop apps
 ```
 
 The provenance and licenses of the test book fixtures under `server/spec/fixtures/files/` (CBZ / EPUB / PDF / image directories) are documented in [`server/spec/fixtures/files/SOURCES.md`](server/spec/fixtures/files/SOURCES.md).

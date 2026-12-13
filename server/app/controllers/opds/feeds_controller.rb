@@ -4,6 +4,8 @@ module Opds
   class FeedsController < BaseController
     RECENT_READS_LIMIT = 20
 
+    before_action :serve_cached_feed
+
     def root
       helpers = view_context_helpers
       xml = Opds::FeedBuilder.navigation(
@@ -11,13 +13,14 @@ module Opds
         id: "urn:bookwall:root",
         self_url: helpers.opds_root_path,
         entries: [
-          {title: "Recent", href: helpers.opds_recent_path, rel: "subsection"},
-          {title: "Recently Read", href: helpers.opds_recent_reads_path, rel: "subsection"},
-          {title: "Favorites", href: helpers.opds_favorites_path, rel: "subsection"},
-          {title: "All Libraries", href: helpers.opds_libraries_path, rel: "subsection"},
-          {title: "Series", href: helpers.opds_series_index_path, rel: "subsection"},
-          {title: "Tags", href: helpers.opds_tags_index_path, rel: "subsection"},
-          {title: "Collections", href: helpers.opds_collections_index_path, rel: "subsection"}
+          {title: "Recent", href: helpers.opds_recent_path, id: "urn:bookwall:recent"},
+          {title: "Recently Read", href: helpers.opds_recent_reads_path, id: "urn:bookwall:recent-reads"},
+          {title: "Favorites", href: helpers.opds_favorites_path, id: "urn:bookwall:favorites"},
+          {title: "All Libraries", href: helpers.opds_libraries_path, id: "urn:bookwall:libraries"},
+          {title: "Series", href: helpers.opds_series_index_path, id: "urn:bookwall:series"},
+          {title: "Authors", href: helpers.opds_authors_index_path, id: "urn:bookwall:authors"},
+          {title: "Tags", href: helpers.opds_tags_index_path, id: "urn:bookwall:tags"},
+          {title: "Collections", href: helpers.opds_collections_index_path, id: "urn:bookwall:collections"}
         ],
         links: [Opds::FeedBuilder.progress_sync_link(helpers)]
       )
@@ -110,6 +113,34 @@ module Opds
       books = series.books.includes(:authors, :tags, :series).with_attached_cover.in_series_order
       render_acquisition_feed(series.name, "urn:bookwall:series:#{series.id}",
                               view_context_helpers.opds_series_path(series_id: series.id), books)
+    end
+
+    def authors_index
+      helpers = view_context_helpers
+      authors = Author.accessible_by(Current.user).order(:name).to_a
+      first_books = Books::FirstBookPreloader.for_authors(authors, library_ids: accessible_library_ids)
+      entries = authors.map do |a|
+        {
+          title: a.name,
+          href: helpers.opds_author_path(author_id: a.id),
+          id: "urn:bookwall:author:#{a.id}"
+        }.merge(Opds::FeedBuilder.cover_hrefs(first_books[a.id]))
+      end
+      xml = Opds::FeedBuilder.navigation(
+        title: "Authors",
+        id: "urn:bookwall:authors",
+        self_url: helpers.opds_authors_index_path,
+        entries: entries
+      )
+      render_navigation(xml)
+    end
+
+    def author_show
+      author = Author.accessible_by(Current.user).find(params[:author_id])
+      books = author.books.where(library_id: accessible_library_ids)
+                    .includes(:authors, :tags, :series).with_attached_cover.order(:title)
+      render_acquisition_feed(author.name, "urn:bookwall:author:#{author.id}",
+                              view_context_helpers.opds_author_path(author_id: author.id), books)
     end
 
     def tags_index

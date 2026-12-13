@@ -1,0 +1,32 @@
+[package]
+name = "bookwall-core"
+description = "Toolkit-independent core of the Bookwall desktop viewer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+directories.workspace = true
+encoding_rs.workspace = true
+image.workspace = true
+quick-xml.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+toml_edit.workspace = true
+tracing.workspace = true
+url.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+bookwall-test-support.workspace = true
+image.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true
