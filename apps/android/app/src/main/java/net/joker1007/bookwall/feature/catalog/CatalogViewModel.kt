@@ -133,6 +133,11 @@ class CatalogViewModel @Inject constructor(
     private var sourceNav: List<OpdsEntry.Navigation> = emptyList()
     private var sourceBooks: List<OpdsEntry.Book> = emptyList()
 
+    // The source entries in the order last asked for, so that typing a filter only filters.
+    private var sortedFor: Pair<BookSort, SortDirection>? = null
+    private var sortedNav: List<OpdsEntry.Navigation> = emptyList()
+    private var sortedBooks: List<OpdsEntry.Book> = emptyList()
+
     // The feed URL currently shown; facet selection reloads a variant of it in place.
     private var currentFeedUrl: String? = null
 
@@ -354,6 +359,7 @@ class CatalogViewModel @Inject constructor(
     private fun CatalogUiState.applyFeed(feed: OpdsFeed): CatalogUiState {
         sourceNav = feed.entries.filterIsInstance<OpdsEntry.Navigation>()
         sourceBooks = feed.entries.filterIsInstance<OpdsEntry.Book>()
+        sortedFor = null
         val base = server?.baseUrl
         favoritesUrl = feed.favoritesHref?.let { href -> base?.let { resolveOpdsHref(it, href) } }
         collectionsUrl = feed.collectionsHref?.let { href -> base?.let { resolveOpdsHref(it, href) } }
@@ -373,20 +379,24 @@ class CatalogViewModel @Inject constructor(
     // Derive the displayed lists from the full source entries using the current
     // sort and filter. Sort first, then filter, so order is stable as the query changes.
     private fun CatalogUiState.recompute(): CatalogUiState {
-        val nav = sortNav(sourceNav, sortDirection).filter { it.matchesFilter(filterQuery) }
-        val books = sortBooks(sourceBooks, sort, sortDirection).filter { it.matchesFilter(filterQuery) }
-        return copy(navEntries = nav, books = books)
+        val order = sort to sortDirection
+        if (sortedFor != order) {
+            sortedNav = sortNav(sourceNav, sortDirection)
+            sortedBooks = sortBooks(sourceBooks, sort, sortDirection)
+            sortedFor = order
+        }
+        val q = filterQuery.trim()
+        if (q.isEmpty()) return copy(navEntries = sortedNav, books = sortedBooks)
+        return copy(
+            navEntries = sortedNav.filter { it.matchesFilter(q) },
+            books = sortedBooks.filter { it.matchesFilter(q) },
+        )
     }
 
-    private fun OpdsEntry.Navigation.matchesFilter(query: String): Boolean {
-        val q = query.trim()
-        if (q.isEmpty()) return true
-        return title.contains(q, ignoreCase = true) || summary?.contains(q, ignoreCase = true) == true
-    }
+    private fun OpdsEntry.Navigation.matchesFilter(q: String): Boolean =
+        title.contains(q, ignoreCase = true) || summary?.contains(q, ignoreCase = true) == true
 
-    private fun OpdsEntry.Book.matchesFilter(query: String): Boolean {
-        val q = query.trim()
-        if (q.isEmpty()) return true
+    private fun OpdsEntry.Book.matchesFilter(q: String): Boolean {
         return title.contains(q, ignoreCase = true) ||
             authors.any { it.contains(q, ignoreCase = true) } ||
             tags.any { it.contains(q, ignoreCase = true) }
@@ -397,7 +407,7 @@ class CatalogViewModel @Inject constructor(
         entries: List<OpdsEntry.Navigation>,
         direction: SortDirection,
     ): List<OpdsEntry.Navigation> {
-        val sorted = entries.sortedBy { it.title.lowercase() }
+        val sorted = entries.sortedByKey { it.title.lowercase() }
         return if (direction == SortDirection.DESC) sorted.asReversed() else sorted
     }
 
@@ -408,12 +418,16 @@ class CatalogViewModel @Inject constructor(
     ): List<OpdsEntry.Book> {
         val sorted = when (sort) {
             // Sentinel "￿" pushes entries with no title/author to the end (ascending).
-            BookSort.TITLE -> books.sortedBy { it.title.lowercase() }
-            BookSort.AUTHOR -> books.sortedBy { it.authors.firstOrNull()?.lowercase() ?: "￿" }
-            BookSort.ADDED -> books.sortedBy { addedEpoch(it) }
+            BookSort.TITLE -> books.sortedByKey { it.title.lowercase() }
+            BookSort.AUTHOR -> books.sortedByKey { it.authors.firstOrNull()?.lowercase() ?: "￿" }
+            BookSort.ADDED -> books.sortedByKey { addedEpoch(it) }
         }
         return if (direction == SortDirection.DESC) sorted.asReversed() else sorted
     }
+
+    // sortedBy works its key out at every comparison; this does it once per entry.
+    private inline fun <T, K : Comparable<K>> List<T>.sortedByKey(crossinline key: (T) -> K): List<T> =
+        map { it to key(it) }.sortedBy { it.second }.map { it.first }
 
     // Unknown/unparseable dates sort oldest (ascending) so they sit out of the way.
     private fun addedEpoch(book: OpdsEntry.Book): Long =
