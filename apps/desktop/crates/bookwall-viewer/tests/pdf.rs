@@ -33,7 +33,8 @@ fn a_pdf_is_read_page_by_page() {
             .activate("cycle-spread-mode")
             .activate("cycle-spread-mode")
             .assert_shown(Shown::Pages(Slot::Pair(0, 1)))
-            .await_drawn_pages(&[0, 1]);
+            .await_drawn_pages(&[0, 1])
+            .send(ReaderInput::RequestThumbnail(4));
         assert_eq!(reader.await_thumbnail(4), (213, 320));
     });
 }

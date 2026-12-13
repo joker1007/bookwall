@@ -13,6 +13,9 @@ const BAR_CLEARANCE: i32 = 56;
 pub(super) struct ThumbnailGrid {
     root: gtk::Box,
     grid: gtk::GridView,
+    /// Given to the grid only while it is shown: a grid binds its cells, and
+    /// so asks for their thumbnails, even while hidden.
+    model: gtk::NoSelection,
 }
 
 impl ThumbnailGrid {
@@ -73,7 +76,6 @@ impl ThumbnailGrid {
         });
 
         let grid = gtk::GridView::builder()
-            .model(&model)
             .factory(&factory)
             .min_columns(2)
             .max_columns(16)
@@ -97,7 +99,7 @@ impl ThumbnailGrid {
             .visible(false)
             .build();
         root.append(&scroller);
-        Self { root, grid }
+        Self { root, grid, model }
     }
 
     pub(super) fn widget(&self) -> &gtk::Box {
@@ -111,8 +113,11 @@ impl ThumbnailGrid {
         }
         self.root.set_visible(visible);
         if visible {
+            self.grid.set_model(Some(&self.model));
             self.grid
                 .scroll_to(page as u32, gtk::ListScrollFlags::FOCUS, None);
+        } else {
+            self.grid.set_model(None::<&gtk::NoSelection>);
         }
     }
 }
