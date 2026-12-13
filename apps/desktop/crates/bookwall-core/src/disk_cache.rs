@@ -10,6 +10,8 @@ use std::time::SystemTime;
 
 use crate::server::ServerId;
 
+/// The share of its capacity a full cache frees at once: a tenth.
+const SHED_SHARE: u64 = 10;
 /// Longest file name component the cache writes, in bytes.
 const MAX_NAME: usize = 120;
 
@@ -152,7 +154,7 @@ impl Index {
 }
 
 /// Files under one directory, the least recently used of which are deleted
-/// when their total size passes the capacity.
+/// when their total size passes the capacity, down to a little below it.
 #[derive(Debug)]
 pub struct DiskCache {
     root: PathBuf,
@@ -251,7 +253,13 @@ impl DiskCache {
         let shed = {
             let mut index = self.index();
             index.insert(relative.clone(), size);
-            index.shed(self.capacity, &relative)
+            if index.total > self.capacity {
+                // Room is made for more than this entry, so that a full
+                // cache is not put in order again for each entry it takes.
+                index.shed(self.capacity - self.capacity / SHED_SHARE, &relative)
+            } else {
+                Vec::new()
+            }
         };
         self.delete(shed);
         Ok(path)
@@ -397,10 +405,16 @@ mod tests {
         let kept: Vec<usize> = (0..20)
             .filter(|index| cache.path(&page(*index)).is_some_and(|path| path.is_file()))
             .collect();
-        assert_eq!(kept, [3, 17, 18, 19], "the pages used last stay");
-        assert_eq!(cache.size(), 100);
+        assert_eq!(kept, [3, 19], "the pages used last stay");
+        assert_eq!(cache.size(), 90, "a tenth of the cache is free again");
         let files = fs::read_dir(dir.path().join("1/urn%3abookwall%3abook%3a42"));
-        assert_eq!(files.expect("the book's directory").count(), 5);
+        assert_eq!(files.expect("the book's directory").count(), 3);
+
+        // The room made takes the next entries without dropping any.
+        cache.put(&page(20), b"aaaaa").expect("kept");
+        cache.put(&page(21), b"aaaaa").expect("kept");
+        assert_eq!(cache.size(), 100);
+        assert!(cache.get(&page(3)).is_some());
     }
 
     #[test]
