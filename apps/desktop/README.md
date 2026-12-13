@@ -31,6 +31,10 @@ bookwall-viewer scans/                   # ディレクトリ直下の画像を�
 
 起動済みのインスタンスがある場合、新しいウィンドウはそのプロセスで開く。
 
+## データの保存先
+
+- 読書位置と書籍ごとの設定: `$XDG_DATA_HOME/bookwall/bookwall.db` (SQLite)
+
 ## テスト方針
 
 コアは単体テスト、UI は Robot パターン (`crates/bookwall-viewer/tests/robot`) で検証する。Robot は GAction とコンポーネントの状態を通してアプリを操作し、ウィンドウを画面に出さずに動く。
@@ -38,3 +42,4 @@ bookwall-viewer scans/                   # ディレクトリ直下の画像を�
 ## 実装フェーズ
 
 - Phase 1: workspace 基盤、CLI、ウィンドウ管理、CI、Robot テスト基盤 ✅
+- Phase 2: ローカル画像リーダー (zip / cbz / 画像ディレクトリ / 単体画像)、キー・マウス操作、ページ先読みキャッシュ、書籍ごとの位置と設定の保存 ✅

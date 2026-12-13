@@ -1,5 +1,6 @@
 //! Launching the viewer from the command line.
 
+mod fixtures;
 mod robot;
 
 use std::fs;
@@ -10,11 +11,11 @@ use tempfile::TempDir;
 
 fn books() -> TempDir {
     let dir = TempDir::new().expect("tempdir");
-    for name in ["comic.cbz", "novel.epub", "paper.pdf"] {
+    fixtures::write_cbz(&dir.path().join("comic.cbz"), 20);
+    fixtures::write_image_dir(&dir.path().join("scans"), 3);
+    for name in ["novel.epub", "paper.pdf"] {
         fs::write(dir.path().join(name), b"").expect("fixture is writable");
     }
-    fs::create_dir(dir.path().join("scans")).expect("fixture dir");
-    fs::write(dir.path().join("scans/002.png"), b"").expect("fixture is writable");
     dir
 }
 
@@ -37,7 +38,7 @@ fn a_book_path_opens_a_reader_without_the_library() {
             .assert_reader_count(1);
         app.reader(0)
             .assert_book(LocalKind::ImageArchive, &books.path().join("comic.cbz"))
-            .assert_start_page(None)
+            .assert_page(0, 20)
             .assert_fullscreen(false);
     });
 }
@@ -49,12 +50,24 @@ fn each_path_gets_its_own_reader() {
         app.launch(books.path(), &["novel.epub", "paper.pdf", "scans"])
             .assert_reader_count(3);
         app.reader(0)
-            .assert_book(LocalKind::Epub, &books.path().join("novel.epub"));
+            .assert_book(LocalKind::Epub, &books.path().join("novel.epub"))
+            .assert_no_pages();
         app.reader(1)
-            .assert_book(LocalKind::Pdf, &books.path().join("paper.pdf"));
+            .assert_book(LocalKind::Pdf, &books.path().join("paper.pdf"))
+            .assert_no_pages();
         app.reader(2)
             .assert_book(LocalKind::ImageDir, &books.path().join("scans"))
-            .assert_start_entry(None);
+            .assert_page(0, 3);
+    });
+}
+
+#[test]
+fn opening_an_open_book_again_reuses_its_reader() {
+    let books = books();
+    AppRobot::run(move |app| {
+        app.launch(books.path(), &["comic.cbz"])
+            .launch(books.path(), &["./comic.cbz", "scans"])
+            .assert_reader_count(2);
     });
 }
 
@@ -65,7 +78,8 @@ fn an_image_opens_its_directory_at_that_image() {
         app.launch(books.path(), &["scans/002.png"]);
         app.reader(0)
             .assert_book(LocalKind::ImageDir, &books.path().join("scans"))
-            .assert_start_entry(Some("002.png"));
+            .assert_page(1, 3)
+            .await_displayed_width(fixtures::page_width(1));
     });
 }
 
@@ -75,7 +89,7 @@ fn page_and_fullscreen_options_reach_the_reader() {
     AppRobot::run(move |app| {
         app.launch(books.path(), &["--page", "12", "--fullscreen", "comic.cbz"]);
         app.reader(0)
-            .assert_start_page(Some(12))
+            .assert_page(11, 20)
             .assert_fullscreen(true)
             .activate("toggle-fullscreen")
             .assert_fullscreen(false);
@@ -86,13 +100,18 @@ fn page_and_fullscreen_options_reach_the_reader() {
 fn unreadable_paths_are_reported_and_the_rest_still_open() {
     let books = books();
     fs::write(books.path().join("notes.txt"), b"hello").expect("fixture is writable");
+    fs::write(books.path().join("broken.cbz"), b"not a zip").expect("fixture is writable");
     AppRobot::run(move |app| {
         let errors = app
-            .try_launch(books.path(), &["missing.cbz", "comic.cbz", "notes.txt"])
-            .expect_err("two of the paths cannot be opened");
-        assert_eq!(errors.len(), 2, "errors: {errors:?}");
+            .try_launch(
+                books.path(),
+                &["missing.cbz", "comic.cbz", "notes.txt", "broken.cbz"],
+            )
+            .expect_err("three of the paths cannot be opened");
+        assert_eq!(errors.len(), 3, "errors: {errors:?}");
         assert!(errors[0].contains("missing.cbz"), "errors: {errors:?}");
         assert!(errors[1].contains("notes.txt"), "errors: {errors:?}");
+        assert!(errors[2].contains("broken.cbz"), "errors: {errors:?}");
         app.assert_reader_count(1);
     });
 }

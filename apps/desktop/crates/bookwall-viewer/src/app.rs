@@ -5,7 +5,10 @@ use std::fmt;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 
-use bookwall_core::local::{LocalTarget, ResolveError};
+use bookwall_core::dirs::{AppDirs, PlatformDirs};
+use bookwall_core::local::{LocalBook, LocalTarget, ResolveError};
+use bookwall_core::source::OpenError;
+use bookwall_core::store::Store;
 use clap::Parser;
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
@@ -17,11 +20,22 @@ use crate::reader::{ReaderInit, ReaderWindow};
 
 pub const APP_ID: &str = "net.joker1007.bookwall.Viewer";
 
+const DATABASE_FILE: &str = "bookwall.db";
+
 /// Whether windows are put on screen. Tests drive hidden windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presentation {
     Visible,
     Hidden,
+}
+
+/// Why a path could not be opened in a reader.
+#[derive(Debug, thiserror::Error)]
+pub enum OpenFailure {
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+    #[error(transparent)]
+    Open(#[from] OpenError),
 }
 
 /// Runs the viewer until its last window closes.
@@ -31,9 +45,26 @@ pub fn run() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
-    let app = App::new(&gtk_app, Presentation::Visible);
+    let app = App::new(&gtk_app, Presentation::Visible, open_store());
     gtk_app.connect_command_line(move |_, command_line| app.handle_command_line(command_line));
     gtk_app.run()
+}
+
+/// Opens the user's database, falling back to one that lasts for this run
+/// so the viewer still works when the data directory is unusable.
+fn open_store() -> Store {
+    let persistent = PlatformDirs::new().and_then(|dirs| {
+        let path = dirs.data_dir().join(DATABASE_FILE);
+        Store::open(&path)
+            .inspect_err(
+                |error| tracing::warn!(%error, path = %path.display(), "cannot open the database"),
+            )
+            .ok()
+    });
+    persistent.unwrap_or_else(|| {
+        tracing::warn!("reading positions will not be kept after this run");
+        Store::in_memory().expect("SQLite can always create an in-memory database")
+    })
 }
 
 #[derive(Clone)]
@@ -44,6 +75,7 @@ pub struct App {
 struct Inner {
     gtk_app: adw::Application,
     presentation: Presentation,
+    store: Rc<Store>,
     library: RefCell<Option<Controller<LibraryWindow>>>,
     readers: RefCell<Vec<Controller<ReaderWindow>>>,
 }
@@ -59,13 +91,14 @@ impl fmt::Debug for App {
 
 impl App {
     #[must_use]
-    pub fn new(gtk_app: &adw::Application, presentation: Presentation) -> Self {
+    pub fn new(gtk_app: &adw::Application, presentation: Presentation, store: Store) -> Self {
         // Components look the application up through relm4's global.
         let _: RelmApp<()> = RelmApp::from_app(gtk_app.clone());
         let app = Self {
             inner: Rc::new(Inner {
                 gtk_app: gtk_app.clone(),
                 presentation,
+                store: Rc::new(store),
                 library: RefCell::new(None),
                 readers: RefCell::new(Vec::new()),
             }),
@@ -79,48 +112,36 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns the paths that could not be opened; the others are opened regardless.
-    pub fn dispatch(&self, cli: &Cli, cwd: &Path) -> Result<(), Vec<ResolveError>> {
+    /// Returns the failures of the paths that could not be opened; the others
+    /// are opened regardless.
+    pub fn dispatch(&self, cli: &Cli, cwd: &Path) -> Result<(), Vec<OpenFailure>> {
         if cli.paths.is_empty() {
             self.show_library();
             return Ok(());
         }
-        let errors: Vec<ResolveError> = cli
+        let start_page = cli.page.map(|page| page.get() as usize - 1);
+        let failures: Vec<OpenFailure> = cli
             .paths
             .iter()
             .filter_map(|path| {
-                let target = LocalTarget::resolve(&cwd.join(path));
-                target
-                    .map(|target| {
-                        self.open_reader(ReaderInit {
-                            target,
-                            start_page: cli.page,
-                            fullscreen: cli.fullscreen,
-                        });
-                    })
+                self.open_reader(&cwd.join(path), start_page, cli.fullscreen)
                     .err()
             })
             .collect();
-        if errors.is_empty() {
+        if failures.is_empty() {
             Ok(())
         } else {
-            Err(errors)
+            Err(failures)
         }
     }
 
-    /// Opens a local file or directory in a new reader window.
+    /// Opens a local file or directory in a reader window.
     ///
     /// # Errors
     ///
     /// Fails when the path is not a book the viewer can read.
-    pub fn open_local(&self, path: &Path) -> Result<(), ResolveError> {
-        let target = LocalTarget::resolve(path)?;
-        self.open_reader(ReaderInit {
-            target,
-            start_page: None,
-            fullscreen: false,
-        });
-        Ok(())
+    pub fn open_local(&self, path: &Path) -> Result<(), OpenFailure> {
+        self.open_reader(path, None, false)
     }
 
     pub fn show_library(&self) {
@@ -149,7 +170,33 @@ impl App {
         inspect(&self.inner.readers.borrow())
     }
 
-    fn open_reader(&self, init: ReaderInit) {
+    /// Opens `path` in a reader window, or raises the window already reading it.
+    fn open_reader(
+        &self,
+        path: &Path,
+        start_page: Option<usize>,
+        fullscreen: bool,
+    ) -> Result<(), OpenFailure> {
+        let target = LocalTarget::resolve(path)?;
+        let already_open = self.with_readers(|readers| {
+            readers
+                .iter()
+                .find(|reader| reader.model().target().path == target.path)
+                .map(|reader| reader.widget().clone())
+        });
+        if let Some(window) = already_open {
+            self.present(&window);
+            return Ok(());
+        }
+
+        let book = LocalBook::open(&target)?;
+        let init = ReaderInit {
+            target,
+            book,
+            store: Rc::clone(&self.inner.store),
+            start_page,
+            fullscreen,
+        };
         let controller = ReaderWindow::builder().launch(init).detach();
         let window = controller.widget().clone();
         window.set_application(Some(&self.inner.gtk_app));
@@ -166,6 +213,7 @@ impl App {
         });
         self.inner.readers.borrow_mut().push(controller);
         self.present(&window);
+        Ok(())
     }
 
     fn present(&self, window: &adw::ApplicationWindow) {
@@ -185,9 +233,9 @@ impl App {
         let cwd = command_line.cwd().unwrap_or_default();
         match self.dispatch(&cli, &cwd) {
             Ok(()) => glib::ExitCode::SUCCESS,
-            Err(errors) => {
-                for error in errors {
-                    command_line.printerr_literal(&format!("bookwall-viewer: {error}\n"));
+            Err(failures) => {
+                for failure in failures {
+                    command_line.printerr_literal(&format!("bookwall-viewer: {failure}\n"));
                 }
                 glib::ExitCode::FAILURE
             }
@@ -221,11 +269,22 @@ impl App {
             .build();
         gtk_app.add_action_entries([open_file, open_folder, show_library, quit]);
 
-        gtk_app.set_accels_for_action("app.open-file", &["<Control>o"]);
-        gtk_app.set_accels_for_action("app.open-folder", &["<Control><Shift>o"]);
-        gtk_app.set_accels_for_action("app.quit", &["<Control>q"]);
-        gtk_app.set_accels_for_action("window.close", &["<Control>w"]);
-        gtk_app.set_accels_for_action("win.toggle-fullscreen", &["F11", "f"]);
+        let accels: [(&str, &[&str]); 11] = [
+            ("app.open-file", &["<Control>o"]),
+            ("app.open-folder", &["<Control><Shift>o"]),
+            ("app.quit", &["<Control>q"]),
+            ("window.close", &["<Control>w"]),
+            ("win.toggle-fullscreen", &["F11", "f"]),
+            ("win.next-page", &["space", "Page_Down", "Down"]),
+            ("win.previous-page", &["BackSpace", "Page_Up", "Up"]),
+            ("win.go-left", &["Left"]),
+            ("win.go-right", &["Right"]),
+            ("win.first-page", &["Home"]),
+            ("win.last-page", &["End"]),
+        ];
+        for (action, keys) in accels {
+            gtk_app.set_accels_for_action(action, keys);
+        }
     }
 
     /// An action that asks for a path with a file chooser and opens it in a reader.
@@ -246,8 +305,8 @@ impl App {
                         return;
                     };
                     let app = App { inner };
-                    if let Err(error) = app.open_local(&path) {
-                        app.report_open_error(&error);
+                    if let Err(failure) = app.open_local(&path) {
+                        app.report_open_failure(&failure);
                     }
                 });
                 choose(&gtk::FileDialog::new(), parent.as_ref(), done);
@@ -255,9 +314,9 @@ impl App {
             .build()
     }
 
-    fn report_open_error(&self, error: &ResolveError) {
-        tracing::warn!(%error, "cannot open the chosen path");
-        let dialog = adw::AlertDialog::new(Some("開けませんでした"), Some(&error.to_string()));
+    fn report_open_failure(&self, failure: &OpenFailure) {
+        tracing::warn!(%failure, "cannot open the chosen path");
+        let dialog = adw::AlertDialog::new(Some("開けませんでした"), Some(&failure.to_string()));
         dialog.add_response("close", "閉じる");
         dialog.present(self.inner.gtk_app.active_window().as_ref());
     }

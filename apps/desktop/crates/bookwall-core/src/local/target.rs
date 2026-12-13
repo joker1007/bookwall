@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-const IMAGE_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
+use crate::source::IMAGE_EXTENSIONS;
 
 /// Bytes needed to see the first ZIP entry of a conforming EPUB: a 30 byte
 /// local file header, the 8 byte name `mimetype` and its 20 byte content.
@@ -150,6 +150,7 @@ fn classify(header: &[u8]) -> Option<Format> {
 
 fn is_image(header: &[u8]) -> bool {
     header.starts_with(b"\xFF\xD8\xFF")
+        || header.starts_with(b"GIF8")
         || header.starts_with(b"\x89PNG\r\n\x1A\n")
         || (header.starts_with(b"RIFF") && header.get(8..12) == Some(b"WEBP"))
 }

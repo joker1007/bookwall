@@ -1,3 +1,10 @@
 //! Toolkit-independent core of the Bookwall desktop viewer.
 
+pub mod cache;
+pub mod dirs;
 pub mod local;
+pub mod natural_order;
+pub mod page;
+pub mod reader;
+pub mod source;
+pub mod store;

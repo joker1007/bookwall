@@ -1,16 +1,24 @@
 //! Robots that drive the application the way a user would, without putting windows on screen.
+#![allow(dead_code, reason = "each test binary uses its own subset")]
 
 use std::panic::UnwindSafe;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use bookwall_core::local::LocalKind;
+use bookwall_core::reader::ReadingDirection;
+use bookwall_core::store::Store;
 use bookwall_viewer::app::{App, Presentation};
 use bookwall_viewer::cli::Cli;
+use bookwall_viewer::reader::{ReaderInput, ReaderWindow};
 use clap::Parser;
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
 use relm4::{ComponentController, adw, gtk};
+
+/// How long an asynchronous result, such as a decoded page, may take to arrive.
+const WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 pub struct AppRobot {
     app: App,
@@ -18,8 +26,23 @@ pub struct AppRobot {
 }
 
 impl AppRobot {
-    /// Runs `scenario` against a fresh application on the GTK test thread.
+    /// Runs `scenario` against a fresh application that forgets its state afterwards.
     pub fn run(scenario: impl FnOnce(&AppRobot) + Send + UnwindSafe + 'static) {
+        Self::launch_app(None, scenario);
+    }
+
+    /// Runs `scenario` against a fresh application that keeps its state in `database`.
+    pub fn run_with_database(
+        database: &Path,
+        scenario: impl FnOnce(&AppRobot) + Send + UnwindSafe + 'static,
+    ) {
+        Self::launch_app(Some(database.to_owned()), scenario);
+    }
+
+    fn launch_app(
+        database: Option<PathBuf>,
+        scenario: impl FnOnce(&AppRobot) + Send + UnwindSafe + 'static,
+    ) {
         static NEXT_ID: AtomicU32 = AtomicU32::new(0);
         gtk::test_synced(move || {
             adw::init().expect("libadwaita initializes once GTK has a display");
@@ -31,8 +54,12 @@ impl AppRobot {
             gtk_app
                 .register(gio::Cancellable::NONE)
                 .expect("a non-unique application registers without a session bus name");
+            let store = match &database {
+                Some(path) => Store::open(path).expect("the test database opens"),
+                None => Store::in_memory().expect("an in-memory database opens"),
+            };
             let robot = AppRobot {
-                app: App::new(&gtk_app, Presentation::Hidden),
+                app: App::new(&gtk_app, Presentation::Hidden, store),
                 gtk_app,
             };
             scenario(&robot);
@@ -55,7 +82,7 @@ impl AppRobot {
             .unwrap_or_else(|error| panic!("arguments {args:?} should parse: {error}"));
         let result = self.app.dispatch(&cli, cwd);
         settle();
-        result.map_err(|errors| errors.iter().map(ToString::to_string).collect())
+        result.map_err(|failures| failures.iter().map(ToString::to_string).collect())
     }
 
     pub fn activate(&self, action: &str) -> &Self {
@@ -95,8 +122,29 @@ pub struct ReaderRobot {
 }
 
 impl ReaderRobot {
+    /// Activates a window action, as its keyboard shortcut would.
     pub fn activate(&self, action: &str) -> &Self {
         ActionGroupExt::activate_action(&self.window, action, None);
+        settle();
+        self
+    }
+
+    pub fn choose_direction(&self, direction: ReadingDirection) -> &Self {
+        let target = direction.as_str().to_variant();
+        ActionGroupExt::activate_action(&self.window, "direction", Some(&target));
+        settle();
+        self
+    }
+
+    /// Jumps to a page, counted from 0.
+    pub fn go_to(&self, page: usize) -> &Self {
+        self.app.with_readers(|readers| {
+            let reader = readers
+                .iter()
+                .find(|reader| *reader.widget() == self.window)
+                .expect("the reader window is still open");
+            reader.sender().emit(ReaderInput::GoTo(page));
+        });
         settle();
         self
     }
@@ -114,25 +162,49 @@ impl ReaderRobot {
         self
     }
 
-    pub fn assert_start_entry(&self, name: Option<&str>) -> &Self {
-        let actual = self.inspect(|reader| reader.target().start_entry.clone());
-        assert_eq!(actual.as_deref(), name.map(AsRef::as_ref), "start entry");
+    /// Asserts the current page, counted from 0, and the number of pages.
+    pub fn assert_page(&self, page: usize, count: usize) -> &Self {
+        let actual = self.inspect(|reader| (reader.current_page(), reader.page_count()));
+        assert_eq!(actual, (Some(page), Some(count)), "(page, page count)");
         self
     }
 
-    pub fn assert_start_page(&self, page: Option<u32>) -> &Self {
-        let actual = self.inspect(|reader| reader.start_page().map(u32::from));
-        assert_eq!(actual, page, "start page");
+    /// Asserts the book is not one that is read page by page.
+    pub fn assert_no_pages(&self) -> &Self {
+        assert_eq!(self.inspect(ReaderWindow::page_count), None, "page count");
+        self
+    }
+
+    /// Waits until the page on screen is the image `width` pixels wide.
+    pub fn await_displayed_width(&self, width: i32) -> &Self {
+        let shown = || self.inspect(|reader| reader.displayed_size().map(|(width, _)| width));
+        wait_until(&format!("a page {width} px wide is displayed"), || {
+            shown() == Some(width)
+        });
+        self
+    }
+
+    /// Waits until the current page is reported as unloadable.
+    pub fn await_page_error(&self) -> &Self {
+        wait_until("the page error is shown", || {
+            self.inspect(|reader| reader.page_error().is_some())
+        });
+        self
+    }
+
+    pub fn assert_direction(&self, direction: ReadingDirection) -> &Self {
+        let actual = self.inspect(|reader| reader.settings().map(|settings| settings.direction));
+        assert_eq!(actual, Some(direction), "reading direction");
         self
     }
 
     pub fn assert_fullscreen(&self, fullscreen: bool) -> &Self {
-        let actual = self.inspect(bookwall_viewer::reader::ReaderWindow::is_fullscreen);
+        let actual = self.inspect(ReaderWindow::is_fullscreen);
         assert_eq!(actual, fullscreen, "fullscreen");
         self
     }
 
-    fn inspect<R>(&self, read: impl FnOnce(&bookwall_viewer::reader::ReaderWindow) -> R) -> R {
+    fn inspect<R>(&self, read: impl FnOnce(&ReaderWindow) -> R) -> R {
         self.app.with_readers(|readers| {
             let reader = readers
                 .iter()
@@ -157,4 +229,16 @@ fn close(window: &impl IsA<gtk::Window>) {
 fn settle() {
     let context = glib::MainContext::default();
     while context.iteration(false) {}
+}
+
+/// Keeps the main loop running until `condition` holds.
+fn wait_until(what: &str, condition: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    let context = glib::MainContext::default();
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting until {what}");
+        if !context.iteration(false) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }

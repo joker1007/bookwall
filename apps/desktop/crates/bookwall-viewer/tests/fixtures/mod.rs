@@ -1,0 +1,47 @@
+//! Book files for the UI tests.
+#![allow(dead_code, reason = "each test binary uses its own subset")]
+
+use std::fs::{self, File};
+use std::io::{Cursor, Write};
+use std::path::Path;
+
+use image::{ImageFormat, Rgb, RgbImage};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+/// Width of the image of page `index`; each page has its own so a test can
+/// tell which one is on screen.
+pub fn page_width(index: usize) -> i32 {
+    10 + i32::try_from(index).expect("fixture books are small")
+}
+
+fn page_png(index: usize) -> Vec<u8> {
+    let width = u32::try_from(page_width(index)).expect("positive width");
+    let image = RgbImage::from_pixel(width, 16, Rgb([200, 200, 200]));
+    let mut bytes = Cursor::new(Vec::new());
+    image
+        .write_to(&mut bytes, ImageFormat::Png)
+        .expect("in-memory encoding succeeds");
+    bytes.into_inner()
+}
+
+/// Writes an archive of `pages` images named `001.png`, `002.png`, ...
+pub fn write_cbz(path: &Path, pages: usize) {
+    let mut zip = ZipWriter::new(File::create(path).expect("fixture is writable"));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for index in 0..pages {
+        zip.start_file(format!("{:03}.png", index + 1), options)
+            .expect("entry starts");
+        zip.write_all(&page_png(index)).expect("entry is written");
+    }
+    zip.finish().expect("archive is finished");
+}
+
+/// Creates a directory of `pages` images named `001.png`, `002.png`, ...
+pub fn write_image_dir(dir: &Path, pages: usize) {
+    fs::create_dir_all(dir).expect("fixture dir");
+    for index in 0..pages {
+        fs::write(dir.join(format!("{:03}.png", index + 1)), page_png(index))
+            .expect("fixture is writable");
+    }
+}
