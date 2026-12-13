@@ -34,6 +34,17 @@ RSpec.describe Opds::CbzBuilder do
       end
     end
 
+    it "packs the pages in the order they are read" do
+      Dir.mktmpdir("cbz-builder-") do |tmp|
+        %w[10.jpg 2.jpg cover.jpg].each { |name| File.write(File.join(tmp, name), name) }
+
+        Zip::File.open_buffer(stream_to_buffer(tmp)) do |zip|
+          pages = zip.entries.sort_by(&:name).map { |entry| entry.get_input_stream.read }
+          expect(pages).to eq(%w[cover.jpg 2.jpg 10.jpg])
+        end
+      end
+    end
+
     it "skips non-image files" do
       Dir.mktmpdir("cbz-builder-") do |tmp|
         FileUtils.cp(File.join(dir_path, "001.jpg"), File.join(tmp, "a.jpg"))

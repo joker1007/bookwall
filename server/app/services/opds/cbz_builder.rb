@@ -23,11 +23,10 @@ module Opds
       end
     end
 
+    # In the order the pages are read, so that page N of the CBZ is page N everywhere.
     def image_files(dir_path)
-      Dir.children(dir_path)
-        .select { |name| Parsers::IMAGE_EXTENSIONS.include?(File.extname(name).downcase) }
-        .sort
-        .map { |name| File.join(dir_path, name) }
+      names = Dir.children(dir_path).select { |name| Parsers::IMAGE_EXTENSIONS.include?(File.extname(name).downcase) }
+      Parsers.order_pages(names).map { |name| File.join(dir_path, name) }
     end
 
     # Zero-pad so comic readers' alphabetical page sort matches intended order.
