@@ -187,7 +187,8 @@ class FoliateReaderActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun createWebView(context: Context): WebView {
         val assetLoader = WebViewAssetLoader.Builder()
-            // Serve assets/foliate/<path> at /foliate/<path> (the default
+            // Serve assets/foliate/<path> (packaged from apps/shared/foliate) at
+            // /foliate/<path> (the default
             // AssetsPathHandler maps the suffix to the assets *root*, so it would
             // look for assets/<path> and miss our foliate/ subdirectory).
             .addPathHandler("/foliate/", FoliateAssetPathHandler(context))

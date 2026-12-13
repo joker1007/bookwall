@@ -1,11 +1,13 @@
-// Glue between the native Android host and foliate-js. Exposes window.foliateGlue
-// (Kotlin -> JS via evaluateJavascript) and calls window.AndroidBridge (JS -> Kotlin
-// via @JavascriptInterface). Mirrors the web reader's foliate usage
+// Glue between a native host and foliate-js, shared by the Android app and the
+// desktop viewer. Exposes window.foliateGlue (host -> JS by evaluating script)
+// and calls the host's bridge (JS -> host): window.AndroidBridge, a
+// @JavascriptInterface object, on Android; window.BookwallBridge, injected by
+// the host, elsewhere. Mirrors the web reader's foliate usage
 // (client/src/components/reader/EpubReaderView.tsx) so CFIs are interoperable.
 
 import { buildBookStyles, pageBackground } from "./reader-styles.js";
 
-const bridge = () => window.AndroidBridge;
+const bridge = () => window.AndroidBridge ?? window.BookwallBridge;
 const SWIPE_THRESHOLD_PX = 40;
 
 const state = {
