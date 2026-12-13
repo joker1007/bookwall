@@ -185,7 +185,7 @@ pub(super) fn fetch_collections(catalog: &Catalog, url: &Url) -> Result<Vec<Coll
 
 /// Covers fetched at once. More would not come sooner from one server, and
 /// would hold back the covers in view behind those that are not.
-const COVER_FETCHES: usize = 8;
+const COVER_FETCHES: usize = 12;
 
 /// Decoded covers by URL, and which are wanted, on their way or cannot be had.
 #[derive(Debug)]
@@ -321,7 +321,8 @@ mod tests {
             covers.want(&format!("/covers/{cover}"));
         }
         let newest = |waiting: &[&str]| waiting.len() - 1;
-        assert_eq!(covers.next(newest).as_deref(), Some("/covers/9"));
+        let last = format!("/covers/{}", COVER_FETCHES + 1);
+        assert_eq!(covers.next(newest), Some(last));
         for cover in 0..COVER_FETCHES - 1 {
             assert_eq!(covers.next(oldest), Some(format!("/covers/{cover}")));
         }
@@ -330,7 +331,8 @@ mod tests {
         covers.finish("/covers/0", None);
         covers.want("/covers/0");
         covers.want("/covers/1");
-        assert_eq!(covers.next(oldest).as_deref(), Some("/covers/7"));
+        let waited = format!("/covers/{}", COVER_FETCHES - 1);
+        assert_eq!(covers.next(oldest), Some(waited));
         assert_eq!(covers.next(oldest), None, "neither is fetched again");
     }
 
