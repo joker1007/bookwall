@@ -15,6 +15,18 @@
 
 - SQLiteを利用する。
 
+### コード調査 (rubydex MCP)
+
+- server の Ruby コードの定義・継承関係・参照箇所を調べる時は、rg より rubydex MCP (`mcp__rubydex__*`) を優先する
+  - `search_declarations`: クラス・モジュール・メソッド・定数の名前検索
+  - `get_declaration`: 完全修飾名 (例: `Scanners::LibraryScanner`, `Book#title()`) で詳細・祖先・メンバーを取得
+  - `get_descendants`: サブクラスや include 先の一覧
+  - `find_constant_references`: 定数の参照箇所 (リネーム・削除時の影響範囲調査)
+  - `get_file_declarations`: ファイル内の宣言一覧
+  - `find_dead_code_candidates`: 参照の無い宣言の候補 (メタプログラミング経由の利用は検出されないので削除前に要確認)
+- インデックスは MCP サーバー起動時に作られ、ファイル変更を追跡しない。編集後に最新の状態を調べたい時は `/mcp` から rubydex を再起動する
+- MCP の設定 (`.mcp.json`) はリポジトリルートで `BUNDLE_GEMFILE=server/Gemfile bundle exec rdx mcp server` を起動する
+
 ### 機能
 
 #### ライブラリ管理
