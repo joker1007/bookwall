@@ -36,6 +36,12 @@ impl CacheKey {
         Self::new(server, book, &format!("book.{extension}"))
     }
 
+    /// A response of the server kept to be revalidated, by its URL.
+    #[must_use]
+    pub fn response(server: ServerId, url: &str) -> Self {
+        Self::new(server, "responses", url)
+    }
+
     /// A cover image, by the URL it is served at.
     #[must_use]
     pub fn cover(server: ServerId, url: &str) -> Self {

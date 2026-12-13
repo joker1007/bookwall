@@ -680,6 +680,25 @@ impl LibraryRobot<'_> {
         self.send(LibraryInput::OpenEntry(entry))
     }
 
+    /// Waits until the book called `title` in the feed on top shows
+    /// `last_read` as the page the server knows was read last.
+    pub fn await_last_read(&self, title: &str, last_read: Option<usize>) -> &Self {
+        wait_until(&format!("{title} was last read at {last_read:?}"), || {
+            self.inspect(|library| {
+                let top = library
+                    .browsing()
+                    .and_then(|browsing| browsing.pages().last());
+                let book = top
+                    .and_then(|page| page.feed())
+                    .and_then(|feed| feed.books().find(|book| book.title == title).cloned());
+                book.and_then(|book| book.pages)
+                    .map(|pages| pages.last_read)
+                    == Some(last_read)
+            })
+        });
+        self
+    }
+
     /// The titles of the feeds opened, the root first.
     pub fn feed_titles(&self) -> Vec<String> {
         self.inspect(|library| {

@@ -46,6 +46,10 @@ impl Layout {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one state per feed page opened; boxing it would gain nothing"
+)]
 pub enum FeedState {
     Loading,
     Loaded(Feed),

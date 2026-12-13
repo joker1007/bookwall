@@ -18,6 +18,7 @@ const SERIES_REL: &str = "related";
 const PROGRESS_SYNC_REL: &str = "https://bookwall.joker1007.net/rel/progress-sync";
 const FAVORITES_REL: &str = "https://bookwall.joker1007.net/rel/favorites";
 const COLLECTIONS_REL: &str = "https://bookwall.joker1007.net/rel/collections";
+const PROGRESS_REL: &str = "https://bookwall.joker1007.net/rel/progress";
 
 /// The document is not an OPDS feed that can be read.
 #[derive(Debug, thiserror::Error)]
@@ -93,6 +94,7 @@ fn feed_link(feed: &mut Feed, link: &Link) {
         Some(PROGRESS_SYNC_REL) => feed.links.progress_sync = Some(href),
         Some(FAVORITES_REL) => feed.links.favorites = Some(href),
         Some(COLLECTIONS_REL) => feed.links.collections = Some(href),
+        Some(PROGRESS_REL) => feed.links.progress = Some(href),
         _ => {}
     }
 }
