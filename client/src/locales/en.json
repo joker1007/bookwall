@@ -36,6 +36,7 @@
   },
   "nav": {
     "home": "Home",
+    "recentReads": "Recently read",
     "libraries": "Libraries",
     "myLibraries": "Libraries",
     "noLibraries": "No libraries yet",
@@ -243,7 +244,9 @@
       "byAuthor": "Books by author",
       "byTag": "Books with tag",
       "favorites": "Favorites",
-      "favoritesEmpty": "You haven't favorited any books yet."
+      "favoritesEmpty": "You haven't favorited any books yet.",
+      "recentReads": "Recently read",
+      "recentReadsEmpty": "You haven't read any books yet."
     }
   },
   "reader": {

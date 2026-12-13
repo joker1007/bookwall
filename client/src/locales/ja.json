@@ -36,6 +36,7 @@
   },
   "nav": {
     "home": "ホーム",
+    "recentReads": "最近読んだ本",
     "libraries": "ライブラリ",
     "myLibraries": "ライブラリ",
     "noLibraries": "ライブラリ未登録",
@@ -243,7 +244,9 @@
       "byAuthor": "著者の書籍",
       "byTag": "タグの書籍",
       "favorites": "お気に入り",
-      "favoritesEmpty": "お気に入りに追加した書籍はまだありません。"
+      "favoritesEmpty": "お気に入りに追加した書籍はまだありません。",
+      "recentReads": "最近読んだ本",
+      "recentReadsEmpty": "まだ読んだ書籍はありません。"
     }
   },
   "reader": {

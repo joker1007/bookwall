@@ -15,6 +15,7 @@ import TagDetailPage from "@/routes/tags.detail";
 import CollectionsIndexPage from "@/routes/collections";
 import CollectionDetailPage from "@/routes/collections.detail";
 import FavoritesPage from "@/routes/favorites";
+import RecentReadsPage from "@/routes/recent_reads";
 import BookDetailPage from "@/routes/books.detail";
 import ReaderPage from "@/routes/books.read";
 import SearchPage from "@/routes/search";
@@ -62,6 +63,7 @@ export default function App() {
             <Route path="collections" element={<CollectionsIndexPage />} />
             <Route path="collections/:id" element={<CollectionDetailPage />} />
             <Route path="favorites" element={<FavoritesPage />} />
+            <Route path="recent-reads" element={<RecentReadsPage />} />
             <Route path="search" element={<SearchPage />} />
             <Route path="books/:id" element={<BookDetailPage />} />
             <Route path="settings/libraries" element={<LibrariesSettings />} />
