@@ -1,4 +1,4 @@
-//! The user's configuration file: click zones and keyboard shortcuts.
+//! The user's configuration file: click zones, keyboard shortcuts and the cache size.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -12,14 +12,38 @@ use crate::reader::{ClickZoneConfig, ReaderAction};
 
 const CLICK_ZONES: &str = "click_zones";
 const KEYS: &str = "keys";
+const CACHE: &str = "cache";
+
+/// The disk space for what is fetched from servers, in GiB, unless configured.
+pub const DEFAULT_CACHE_GIB: u64 = 10;
 
 /// What the configuration file says.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub click_zones: ClickZoneConfig,
     /// Keyboard shortcuts by action name, replacing that action's defaults.
     /// An empty list leaves the action without a shortcut.
     pub keys: BTreeMap<String, Vec<String>>,
+    /// The disk space for pages, covers and books fetched from servers, in GiB.
+    pub cache_gib: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            click_zones: ClickZoneConfig::default(),
+            keys: BTreeMap::new(),
+            cache_gib: DEFAULT_CACHE_GIB,
+        }
+    }
+}
+
+impl Config {
+    /// The disk space for what is fetched from servers, in bytes.
+    #[must_use]
+    pub fn cache_capacity(&self) -> u64 {
+        self.cache_gib.saturating_mul(1 << 30)
+    }
 }
 
 #[derive(Debug, Error)]
@@ -66,6 +90,19 @@ impl FromStr for Config {
                     invalid(format!("{KEYS}.{action}"), "expected a list of keys")
                 })?;
                 config.keys.insert(action.to_owned(), shortcuts);
+            }
+        }
+        if let Some(cache) = section(&document, CACHE)? {
+            for (name, item) in cache.iter() {
+                let key = format!("{CACHE}.{name}");
+                if name != "size_gib" {
+                    return Err(invalid(key, "the cache takes size_gib"));
+                }
+                config.cache_gib = item
+                    .as_integer()
+                    .and_then(|gib| u64::try_from(gib).ok())
+                    .filter(|gib| *gib > 0)
+                    .ok_or_else(|| invalid(key, "expected a whole number of GiB above 0"))?;
             }
         }
         Ok(config)
@@ -220,6 +257,14 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_size_is_read_in_gib() {
+        assert_eq!(Config::default().cache_capacity(), 10 << 30);
+        let config: Config = "[cache]\nsize_gib = 25".parse().expect("parses");
+        assert_eq!(config.cache_gib, 25);
+        assert_eq!(config.cache_capacity(), 25 << 30);
+    }
+
+    #[test]
     fn one_zone_alone_keeps_the_other_default() {
         let config: Config = "click_zones = { left = \"toggle-menu\" }"
             .parse()
@@ -239,6 +284,9 @@ mod tests {
             ("[click_zones]\nright = 3", "click_zones.right"),
             ("click_zones = 1", "click_zones"),
             ("[keys]\nnext-page = [1]", "keys.next-page"),
+            ("[cache]\nsize_gib = 0", "cache.size_gib"),
+            ("[cache]\nsize_gib = \"big\"", "cache.size_gib"),
+            ("[cache]\nsize = 3", "cache.size"),
         ] {
             match text.parse::<Config>() {
                 Err(ConfigError::Invalid { key: actual, .. }) => assert_eq!(actual, key, "{text}"),

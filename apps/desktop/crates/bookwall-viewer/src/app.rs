@@ -34,8 +34,6 @@ const NO_NEXT_BOOK: &str = "次の本はありません";
 const DATABASE_FILE: &str = "bookwall.db";
 const CONFIG_FILE: &str = "config.toml";
 const REMOTE_CACHE_DIR: &str = "remote";
-/// Disk space for pages, covers and books fetched from servers, in bytes.
-const REMOTE_CACHE_CAPACITY: u64 = 2 * 1024 * 1024 * 1024;
 /// How long the application waits at exit for progress on its way to servers.
 const SYNC_GRACE: Duration = Duration::from_secs(5);
 
@@ -99,9 +97,17 @@ pub fn run() -> glib::ExitCode {
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
     let dirs = PlatformDirs::new();
-    let input = dirs.as_ref().map_or_else(InputSettings::default, |dirs| {
-        InputSettings::load(ConfigFile::new(dirs.config_dir().join(CONFIG_FILE)))
-    });
+    let config = dirs
+        .as_ref()
+        .map(|dirs| ConfigFile::new(dirs.config_dir().join(CONFIG_FILE)));
+    let input = config
+        .clone()
+        .map_or_else(InputSettings::default, InputSettings::load);
+    // A file that cannot be read is reported when the input settings load it.
+    let capacity = config
+        .and_then(|file| file.load().ok())
+        .unwrap_or_default()
+        .cache_capacity();
     let store = open_store(dirs.as_ref());
     let secrets = match store.installation_id() {
         Ok(installation) => platform_secrets(&installation),
@@ -110,7 +116,7 @@ pub fn run() -> glib::ExitCode {
             Arc::new(MemorySecrets::new())
         }
     };
-    let cache = open_cache(dirs.as_ref());
+    let cache = open_cache(dirs.as_ref(), capacity);
     let app = App::new(
         &gtk_app,
         Presentation::Visible,
@@ -149,10 +155,10 @@ fn open_store(dirs: Option<&PlatformDirs>) -> Store {
 
 /// Opens the cache of what is fetched from servers, falling back to a
 /// temporary directory when the cache directory is unusable.
-fn open_cache(dirs: Option<&PlatformDirs>) -> Arc<DiskCache> {
+fn open_cache(dirs: Option<&PlatformDirs>, capacity: u64) -> Arc<DiskCache> {
     let persistent = dirs.and_then(|dirs| {
         let path = dirs.cache_dir().join(REMOTE_CACHE_DIR);
-        DiskCache::open(&path, REMOTE_CACHE_CAPACITY)
+        DiskCache::open(&path, capacity)
             .inspect_err(
                 |error| tracing::warn!(%error, path = %path.display(), "cannot open the cache"),
             )
@@ -160,8 +166,7 @@ fn open_cache(dirs: Option<&PlatformDirs>) -> Arc<DiskCache> {
     });
     let cache = persistent.unwrap_or_else(|| {
         let path = std::env::temp_dir().join(format!("bookwall-{}", std::process::id()));
-        DiskCache::open(&path, REMOTE_CACHE_CAPACITY)
-            .expect("the temporary directory can hold a cache")
+        DiskCache::open(&path, capacity).expect("the temporary directory can hold a cache")
     });
     Arc::new(cache)
 }

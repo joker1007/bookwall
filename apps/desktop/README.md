@@ -59,7 +59,7 @@ When an instance is already running, new windows open in that process.
 
 OPDS servers are registered from the library window. Basic authentication and API tokens (Bearer) are supported, and self-signed certificates can be allowed per server. The allowance and the credentials apply only to that server's host and port, never to other hosts a feed links to. A server can be set to connect automatically, which opens its catalog when the library starts.
 
-Opening a registered server browses its catalog, in a grid or a list, with sorting and the filters the feed offers. Books streamed page by page (OPDS-PSE) are read as their pages are fetched; EPUBs are downloaded first. A streamed CBZ is downloaded whole in the background, and its pages are read from the file once it arrives. Fetched pages, covers and book files are cached on disk, and the oldest are removed once the cache exceeds its limit (2 GiB).
+Opening a registered server browses its catalog, in a grid or a list, with sorting and the filters the feed offers. Books streamed page by page (OPDS-PSE) are read as their pages are fetched; EPUBs are downloaded first. A streamed CBZ is downloaded whole in the background, and its pages are read from the file once it arrives. Fetched pages, covers and book files are cached on disk, and the oldest are removed once the cache exceeds its limit (10 GiB by default, set in the configuration file).
 
 Reading positions (the page, or the CFI of an EPUB) sync with a Bookwall server. A book resumes from wherever it was read furthest, on this machine or on the server, and the position is sent to the server as you read. Right-clicking a book adds it to the favorites or to a collection.
 
@@ -70,7 +70,7 @@ Going on past the last page opens the next book: the next one in the feed's orde
 - Reading positions, per-book settings, EPUB display settings and registered servers: `$XDG_DATA_HOME/bookwall/bookwall.db` (SQLite)
 - The cache of pages, covers and EPUBs fetched from servers: `$XDG_CACHE_HOME/bookwall/remote`
 - Server passwords and tokens: the desktop keyring. Where no keyring is available they are kept only while the viewer runs
-- Click zones and key bindings: `$XDG_CONFIG_HOME/bookwall/config.toml`
+- Click zones, key bindings and the cache size: `$XDG_CONFIG_HOME/bookwall/config.toml`
 
 ## Configuration file
 
@@ -88,6 +88,10 @@ right = "next"
 next-page = ["space", "j"]
 toggle-fullscreen = "F11"
 show-thumbnails = []          # no key
+
+# Disk space for pages, covers and books fetched from servers, in GiB (10 by default).
+[cache]
+size_gib = 10
 ```
 
 Click zones can also be changed in the reader's settings panel. The actions that take keys and their defaults are listed in `DEFAULT_ACCELS` in `crates/bookwall-viewer/src/app.rs`.
