@@ -63,7 +63,7 @@ const DEFAULT_ACCELS: [(&str, &[&str]); 30] = [
     ("win.zoom-out", &["minus", "KP_Subtract"]),
     ("win.zoom-reset", &["0", "KP_0"]),
     ("win.nudge-offset", &["o"]),
-    ("win.show-thumbnails", &["g", "<Shift>g", "t"]),
+    ("win.show-thumbnails", &["g", "<Shift>g"]),
     ("win.show-settings", &["comma"]),
     ("win.show-toc", &["c"]),
     ("win.cycle-direction", &["d"]),
