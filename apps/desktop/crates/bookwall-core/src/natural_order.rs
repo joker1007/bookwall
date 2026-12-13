@@ -2,6 +2,7 @@
 //! app, so a page index means the same page everywhere.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 /// Case-insensitive order where digit runs compare numerically, so `2.jpg`
 /// precedes `10.jpg`. Ties fall back to the raw name.
@@ -26,46 +27,61 @@ pub fn compare(a: &str, b: &str) -> Ordering {
 /// length (zero-padded, or base-36 IDs like `image_rsrc3A0`) is put in
 /// lexicographic order among the slots it already holds.
 #[must_use]
-pub fn sort(mut names: Vec<String>) -> Vec<String> {
-    names.sort_by(|a, b| compare(a, b));
+pub fn sort(names: Vec<String>) -> Vec<String> {
+    sort_by_name(names, String::as_str)
+}
 
-    let mut dirs: Vec<&str> = names.iter().map(|name| dir_name(name)).collect();
-    dirs.sort_unstable();
-    dirs.dedup();
-    let fixed_width: Vec<(Vec<usize>, Vec<String>)> = dirs
-        .into_iter()
-        .filter_map(|dir| {
-            let slots: Vec<usize> = (0..names.len())
-                .filter(|&i| dir_name(&names[i]) == dir)
-                .collect();
-            let mut lengths = slots.iter().map(|&i| base_name(&names[i]).chars().count());
-            let first = lengths.next()?;
-            if slots.len() < 2 || lengths.any(|length| length != first) {
-                return None;
-            }
-            let mut group: Vec<String> = slots.iter().map(|&i| names[i].clone()).collect();
-            group.sort_by(|a, b| {
-                a.to_lowercase()
-                    .cmp(&b.to_lowercase())
-                    .then_with(|| a.cmp(b))
-            });
-            Some((slots, group))
-        })
-        .collect();
-    for (slots, group) in fixed_width {
-        for (slot, name) in slots.into_iter().zip(group) {
-            names[slot] = name;
+/// [`sort`] order of `items` by the name `name` gives each.
+#[must_use]
+pub fn sort_by_name<T>(mut items: Vec<T>, name: impl Fn(&T) -> &str) -> Vec<T> {
+    items.sort_by(|a, b| compare(name(a), name(b)));
+
+    let mut by_dir: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (slot, item) in items.iter().enumerate() {
+        by_dir.entry(dir_name(name(item))).or_default().push(slot);
+    }
+    let mut placed: Vec<usize> = (0..items.len()).collect();
+    for slots in by_dir.into_values() {
+        let mut lengths = slots
+            .iter()
+            .map(|&slot| base_name(name(&items[slot])).chars().count());
+        let Some(first) = lengths.next() else {
+            continue;
+        };
+        if slots.len() < 2 || lengths.any(|length| length != first) {
+            continue;
+        }
+        let mut lexical = slots.clone();
+        lexical.sort_by(|&a, &b| {
+            let (a, b) = (name(&items[a]), name(&items[b]));
+            a.to_lowercase()
+                .cmp(&b.to_lowercase())
+                .then_with(|| a.cmp(b))
+        });
+        for (slot, item) in slots.into_iter().zip(lexical) {
+            placed[slot] = item;
         }
     }
-    names
+
+    let mut items: Vec<Option<T>> = items.into_iter().map(Some).collect();
+    placed
+        .into_iter()
+        .map(|item| items[item].take().expect("each item is placed once"))
+        .collect()
 }
 
 /// [`sort`] order, with the first file explicitly named as a front cover moved
 /// to the front.
 #[must_use]
 pub fn order_pages(names: Vec<String>) -> Vec<String> {
-    let mut sorted = sort(names);
-    if let Some(position) = sorted.iter().position(|name| is_cover_name(name)) {
+    order_pages_by_name(names, String::as_str)
+}
+
+/// [`order_pages`] order of `items` by the name `name` gives each.
+#[must_use]
+pub fn order_pages_by_name<T>(items: Vec<T>, name: impl Fn(&T) -> &str) -> Vec<T> {
+    let mut sorted = sort_by_name(items, &name);
+    if let Some(position) = sorted.iter().position(|item| is_cover_name(name(item))) {
         let cover = sorted.remove(position);
         sorted.insert(0, cover);
     }

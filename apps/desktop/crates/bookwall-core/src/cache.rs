@@ -1,5 +1,6 @@
 //! A least-recently-used cache bounded by the total size of its values.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -36,30 +37,34 @@ impl<K: Hash + Eq + Clone, V> PageCache<K, V> {
     /// Stores `value`, evicting older values to stay within the budget. The
     /// new value is kept even when it alone exceeds the budget.
     pub fn insert(&mut self, key: K, value: V, cost: usize) {
-        let last_used = self.tick();
-        let entry = Entry {
-            value,
-            cost,
-            last_used,
-        };
-        if let Some(replaced) = self.entries.insert(key.clone(), entry) {
-            self.used -= replaced.cost;
-        }
-        self.used += cost;
-        while self.used > self.budget {
+        self.remove(&key);
+        while self.used + cost > self.budget {
             let oldest = self
                 .entries
                 .iter()
-                .filter(|(candidate, _)| **candidate != key)
                 .min_by_key(|(_, entry)| entry.last_used)
                 .map(|(candidate, _)| candidate.clone());
             let Some(oldest) = oldest else { break };
             self.remove(&oldest);
         }
+        let last_used = self.tick();
+        self.used += cost;
+        self.entries.insert(
+            key,
+            Entry {
+                value,
+                cost,
+                last_used,
+            },
+        );
     }
 
     /// Looks a value up, marking it as recently used.
-    pub fn get(&mut self, key: &K) -> Option<&V> {
+    pub fn get<Q>(&mut self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
         let now = self.tick();
         let entry = self.entries.get_mut(key)?;
         entry.last_used = now;
@@ -68,16 +73,28 @@ impl<K: Hash + Eq + Clone, V> PageCache<K, V> {
 
     /// Looks a value up without marking it as used.
     #[must_use]
-    pub fn peek(&self, key: &K) -> Option<&V> {
+    pub fn peek<Q>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
         self.entries.get(key).map(|entry| &entry.value)
     }
 
     #[must_use]
-    pub fn contains(&self, key: &K) -> bool {
+    pub fn contains<Q>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
         self.entries.contains_key(key)
     }
 
-    pub fn remove(&mut self, key: &K) -> Option<V> {
+    pub fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
         let entry = self.entries.remove(key)?;
         self.used -= entry.cost;
         Some(entry.value)

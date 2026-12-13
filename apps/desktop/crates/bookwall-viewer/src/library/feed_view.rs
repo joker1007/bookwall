@@ -21,8 +21,8 @@ const FAILED: &str = "failed";
 const EMPTY: &str = "empty";
 const ENTRIES: &str = "entries";
 
-/// What a cell shows of an entry.
-#[derive(Clone)]
+/// What a cell shows of an entry. Cells hold it in an `Rc`, so that one
+/// can be given a new item for the same card without copying it.
 struct Card {
     /// The entry's position in the feed.
     entry: usize,
@@ -145,7 +145,7 @@ impl FeedView {
                 let Some(cell) = cells.item(position).and_downcast::<glib::BoxedAnyObject>() else {
                     return;
                 };
-                sender.input(LibraryInput::OpenEntry(cell.borrow::<Card>().entry));
+                sender.input(LibraryInput::OpenEntry(cell.borrow::<Rc<Card>>().entry));
             }
         });
 
@@ -312,8 +312,10 @@ impl FeedView {
             FeedState::Loaded(_) => ENTRIES,
         };
         self.stack.set_visible_child_name(visible);
-        let cells: Vec<glib::BoxedAnyObject> =
-            cards.into_iter().map(glib::BoxedAnyObject::new).collect();
+        let cells: Vec<glib::BoxedAnyObject> = cards
+            .into_iter()
+            .map(|card| glib::BoxedAnyObject::new(Rc::new(card)))
+            .collect();
         self.cells.splice(0, self.cells.n_items(), &cells);
         self.show_facets(page);
     }
@@ -395,7 +397,7 @@ impl FeedView {
                 continue;
             };
             // A cell is bound again only when its item is another object.
-            let card = cell.borrow::<Card>().clone();
+            let card = Rc::clone(&cell.borrow::<Rc<Card>>());
             let renewed = glib::BoxedAnyObject::new(card);
             self.cells.splice(position, 1, &[renewed]);
         }
@@ -425,7 +427,7 @@ fn cell_factory(
                     let Some(card) = card.and_downcast::<glib::BoxedAnyObject>() else {
                         return;
                     };
-                    let card = card.borrow::<Card>();
+                    let card = card.borrow::<Rc<Card>>();
                     if card.actions.any() {
                         gesture.set_state(gtk::EventSequenceState::Claimed);
                         show_book_menu(&root, (x, y), &card, &sender);
@@ -448,7 +450,7 @@ fn cell_factory(
             ) else {
                 return;
             };
-            let card = card.borrow::<Card>();
+            let card = card.borrow::<Rc<Card>>();
             cell.show(&card);
             let Some(url) = &card.cover else {
                 return;
@@ -467,7 +469,7 @@ fn cell_factory(
                 .downcast_ref::<gtk::ListItem>()
                 .and_then(gtk::ListItem::item)
                 .and_downcast::<glib::BoxedAnyObject>();
-            let cover = card.and_then(|card| card.borrow::<Card>().cover.clone());
+            let cover = card.and_then(|card| card.borrow::<Rc<Card>>().cover.clone());
             if let Some(url) = cover {
                 sender.input(LibraryInput::CoverUnneeded(url));
             }
@@ -692,10 +694,15 @@ impl Cell {
                 .set_tooltip_text(Some(&format!("{read} / {count} ページ")));
         }
         if let Some(details) = &self.details {
-            let mut lines = card.details.clone();
-            if let Some((read, count)) = card.progress {
-                lines.push(format!("{read} / {count} ページ"));
-            }
+            let progress = card
+                .progress
+                .map(|(read, count)| format!("{read} / {count} ページ"));
+            let lines: Vec<&str> = card
+                .details
+                .iter()
+                .map(String::as_str)
+                .chain(progress.as_deref())
+                .collect();
             details.set_label(&lines.join("\n"));
             details.set_visible(!lines.is_empty());
         }

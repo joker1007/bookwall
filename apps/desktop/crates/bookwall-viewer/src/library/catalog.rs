@@ -210,12 +210,12 @@ impl Default for Covers {
 
 impl Covers {
     pub(super) fn texture(&mut self, url: &str) -> Option<gdk::Texture> {
-        self.textures.get(&url.to_owned()).cloned()
+        self.textures.get(url).cloned()
     }
 
     #[must_use]
     pub fn is_loaded(&self, url: &str) -> bool {
-        self.textures.contains(&url.to_owned())
+        self.textures.contains(url)
     }
 
     /// Notes that a cell shows the cover at `url`, to fetch it unless it is

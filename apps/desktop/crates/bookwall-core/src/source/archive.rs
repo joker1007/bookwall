@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -40,7 +41,8 @@ impl ArchiveSource {
         };
         let mut archive = ZipArchive::new(BufReader::new(file)).map_err(archive_error)?;
 
-        let mut entries: Vec<Page> = Vec::new();
+        // By name; of two entries with one name the later is kept, as on the server.
+        let mut entries: HashMap<String, usize> = HashMap::new();
         for entry in 0..archive.len() {
             let file = archive.by_index_raw(entry).map_err(archive_error)?;
             if file.is_dir() {
@@ -48,21 +50,18 @@ impl ArchiveSource {
             }
             let name = decode_entry_name(file.name_raw());
             if has_image_extension(&name) {
-                entries.push(Page { name, entry });
+                entries.insert(name, entry);
             }
         }
         if entries.is_empty() {
             return Err(OpenError::Empty(path.to_owned()));
         }
 
-        let order =
-            natural_order::order_pages(entries.iter().map(|page| page.name.clone()).collect());
-        let mut pages: Vec<Page> = Vec::with_capacity(entries.len());
-        for name in order {
-            if let Some(position) = entries.iter().position(|page| page.name == name) {
-                pages.push(entries.swap_remove(position));
-            }
-        }
+        let pages = entries
+            .into_iter()
+            .map(|(name, entry)| Page { name, entry })
+            .collect();
+        let pages = natural_order::order_pages_by_name(pages, |page: &Page| page.name.as_str());
         Ok(Self {
             archive: Mutex::new(archive),
             pages,
