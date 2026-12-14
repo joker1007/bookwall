@@ -1,7 +1,7 @@
 //! Talking to an OPDS server over HTTP.
 
 use std::fmt;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::time::Duration;
 
 use reqwest::blocking::{Client, ClientBuilder, RequestBuilder, Response};
@@ -19,6 +19,10 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
 /// For a whole book file, which may be gigabytes on a slow link.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const MAX_REDIRECTS: usize = 10;
+/// Largest feed or JSON document read into memory.
+const MAX_DOCUMENT_BYTES: u64 = 64 << 20;
+/// Largest cover or page read into memory; book files are streamed to disk.
+const MAX_RESOURCE_BYTES: u64 = 256 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteError {
@@ -38,6 +42,8 @@ pub enum RemoteError {
     Answer(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("cannot store what was downloaded")]
     Store(#[from] io::Error),
+    #[error("the server sent more than {limit} bytes")]
+    TooLarge { limit: u64 },
 }
 
 impl From<reqwest::Error> for RemoteError {
@@ -185,7 +191,7 @@ impl Remote {
             .and_then(|etag| etag.to_str().ok())
             .map(str::to_owned);
         Ok(Revalidated::Changed {
-            body: response.text()?,
+            body: read_text(response)?,
             etag,
         })
     }
@@ -196,7 +202,7 @@ impl Remote {
     ///
     /// Fails when the request fails or the response is not a feed.
     pub fn feed(&self, url: &Url) -> Result<Feed, RemoteError> {
-        let body = self.send(self.get(url))?.text()?;
+        let body = read_text(self.send(self.get(url))?)?;
         Ok(body.parse::<Feed>()?)
     }
 
@@ -206,7 +212,7 @@ impl Remote {
     ///
     /// Fails when the request fails.
     pub fn bytes(&self, url: &Url) -> Result<Vec<u8>, RemoteError> {
-        Ok(self.send(self.get(url))?.bytes()?.into())
+        read_body(self.send(self.get(url))?, MAX_RESOURCE_BYTES)
     }
 
     /// Writes the resource at `url` to `into` as it arrives, such as a book
@@ -236,7 +242,7 @@ impl Remote {
     ///
     /// Fails when the request fails.
     pub fn json(&self, url: &Url) -> Result<String, RemoteError> {
-        Ok(self.send(self.get(url))?.text()?)
+        read_text(self.send(self.get(url))?)
     }
 
     /// Sends the JSON document `body` to `url`.
@@ -285,6 +291,38 @@ impl Remote {
             status => Err(RemoteError::Status(status.as_u16())),
         }
     }
+}
+
+/// Reads a response of at most `limit` bytes, whatever size it claims.
+fn read_body(response: Response, limit: u64) -> Result<Vec<u8>, RemoteError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit)
+    {
+        return Err(RemoteError::TooLarge { limit });
+    }
+    let mut body = Vec::new();
+    response
+        .take(limit + 1)
+        .read_to_end(&mut body)
+        .map_err(|error| match error.into_inner() {
+            Some(source) => match source.downcast::<reqwest::Error>() {
+                Ok(error) => RemoteError::from(*error),
+                Err(source) => RemoteError::Transport(source),
+            },
+            None => RemoteError::Transport("the response broke off".into()),
+        })?;
+    if body.len() as u64 > limit {
+        return Err(RemoteError::TooLarge { limit });
+    }
+    Ok(body)
+}
+
+/// A feed or JSON document; bytes that are not UTF-8 are replaced.
+fn read_text(response: Response) -> Result<String, RemoteError> {
+    let body = read_body(response, MAX_DOCUMENT_BYTES)?;
+    Ok(String::from_utf8(body)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
 
 /// Remembers why writing failed, which the HTTP client reports only as a failed transfer.

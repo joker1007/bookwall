@@ -3,9 +3,15 @@
 use std::io::Cursor;
 
 use image::metadata::Orientation;
-use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage, RgbaImage};
+use image::{
+    ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage, RgbaImage,
+};
 
 use crate::source::PageError;
+
+/// Most memory one decoded page may take. Dimensions come from the file's
+/// header, so a few bytes can claim an image of many gigabytes.
+const MAX_DECODED_BYTES: u64 = 1 << 30;
 
 /// Byte layout of [`PageImage::pixels`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +83,14 @@ impl PageImage {
     /// spread over the colour channels in place, without a second buffer.
     fn read(decoder: impl ImageDecoder) -> Result<Self, PageError> {
         let (width, height) = decoder.dimensions();
+        let mut limits = Limits::default();
+        limits.max_alloc = Some(MAX_DECODED_BYTES);
+        // Grey pixels are spread over three channels, so the kept image can
+        // be larger than what the decoder writes.
+        let kept = u64::from(width) * u64::from(height) * 4;
+        limits
+            .reserve(kept.max(decoder.total_bytes()))
+            .map_err(PageError::decode)?;
         let (format, channels) = match decoder.color_type() {
             ColorType::L8 => (PixelFormat::Rgb8, 1),
             ColorType::Rgb8 => (PixelFormat::Rgb8, 3),
@@ -252,6 +266,33 @@ mod tests {
             .write_to(&mut bytes, format)
             .expect("in-memory encoding succeeds");
         bytes.into_inner()
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffff_u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn an_image_claiming_huge_dimensions_is_refused_before_it_is_allocated() {
+        let tiny = RgbImage::from_pixel(1, 1, Rgb([0, 0, 0]));
+        let mut png = encode(&tiny.into(), ImageFormat::Png);
+        // The IHDR chunk: its type at 12, width and height at 16, CRC at 29.
+        png[16..20].copy_from_slice(&65_535_u32.to_be_bytes());
+        png[20..24].copy_from_slice(&65_535_u32.to_be_bytes());
+        let crc = crc32(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert!(matches!(PageImage::decode(&png), Err(PageError::Decode(_))));
     }
 
     #[test]

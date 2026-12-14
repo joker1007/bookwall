@@ -1353,6 +1353,9 @@ impl LibraryWindow {
                         BookFileError::NoFile => {
                             "ダウンロードできるファイルがありません".to_owned()
                         }
+                        BookFileError::InvalidUrl(error) => {
+                            format!("ファイルの URL が正しくありません: {error}")
+                        }
                         BookFileError::Download(error) => describe_remote(error),
                     }
                 });
