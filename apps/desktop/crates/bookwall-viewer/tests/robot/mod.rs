@@ -764,6 +764,47 @@ impl LibraryRobot<'_> {
             .expect("the library window is still open")
     }
 
+    /// Weak references to the cells of the feed on screen and to its facet
+    /// popover, once its grid has cells.
+    pub fn await_feed_widgets(&self) -> Vec<glib::WeakRef<gtk::Widget>> {
+        wait_until("the feed on screen has cells", || {
+            self.feed_widgets().len() > 1
+        });
+        self.feed_widgets()
+    }
+
+    fn feed_widgets(&self) -> Vec<glib::WeakRef<gtk::Widget>> {
+        self.app
+            .app
+            .with_library(|library| {
+                let root = library.widget().clone().upcast::<gtk::Widget>();
+                let navigation = find_widget::<adw::NavigationView>(&root)
+                    .expect("the library has a navigation view");
+                let page = navigation.visible_page().expect("a feed is shown");
+                let grid =
+                    find_widget::<gtk::GridView>(page.upcast_ref()).expect("the feed has a grid");
+                let mut widgets = Vec::new();
+                let mut item = grid.first_child();
+                while let Some(shown) = item {
+                    widgets.extend(shown.first_child().map(|cell| cell.downgrade()));
+                    item = shown.next_sibling();
+                }
+                let facets = find_widget::<gtk::MenuButton>(page.upcast_ref())
+                    .and_then(|button| button.popover());
+                widgets.extend(facets.map(|popover| popover.upcast::<gtk::Widget>().downgrade()));
+                widgets
+            })
+            .expect("the library window is still open")
+    }
+
+    /// Waits until none of `widgets` is alive.
+    pub fn await_released(&self, widgets: &[glib::WeakRef<gtk::Widget>]) -> &Self {
+        wait_until("the widgets are released", || {
+            widgets.iter().all(|widget| widget.upgrade().is_none())
+        });
+        self
+    }
+
     /// The titles of the entries of the feed on top the filter lets through.
     pub fn matching_titles(&self) -> Vec<String> {
         self.inspect(|library| {

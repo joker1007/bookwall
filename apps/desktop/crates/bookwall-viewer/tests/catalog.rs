@@ -258,6 +258,20 @@ fn an_epub_is_downloaded_and_opened() {
 }
 
 #[test]
+fn a_closed_feed_lets_go_of_its_widgets() {
+    AppRobot::run(|app| {
+        let (cwd, server) = (TempDir::new().expect("tempdir"), library_server());
+        app.launch(cwd.path(), &[]);
+        let library = browse(app, &server);
+        library.open("Recent").await_feed();
+        let widgets = library.await_feed_widgets();
+        library
+            .send(LibraryInput::CloseFeed)
+            .await_released(&widgets);
+    });
+}
+
+#[test]
 fn covers_are_fetched_when_asked_for() {
     AppRobot::run(|app| {
         let (cwd, server) = (TempDir::new().expect("tempdir"), library_server());

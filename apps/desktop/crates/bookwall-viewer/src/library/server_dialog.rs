@@ -189,9 +189,11 @@ impl ServerDialog {
             .default_widget(&save)
             .build();
         cancel.connect_clicked({
-            let dialog = dialog.clone();
+            let dialog = dialog.downgrade();
             move |_| {
-                dialog.close();
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.close();
+                }
             }
         });
         dialog.connect_closed({
