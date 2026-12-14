@@ -16,6 +16,8 @@ use crate::app::close_window;
 const ZOOM_STEP: f32 = 1.25;
 /// Pointer travel, in pixels, after which a press is a drag and not a click.
 const DRAG_THRESHOLD: f64 = 4.0;
+/// Pixels of a touchpad scroll that count as one wheel notch.
+const SURFACE_PER_NOTCH: f64 = 50.0;
 
 /// Window actions that work for every kind of book.
 pub(super) fn install_window_actions(
@@ -186,12 +188,18 @@ pub(super) fn install_pointer_input(page_view: &PageView, sender: &ComponentSend
     });
     page_view.add_controller(motion);
 
-    // Touchpads report fractions of a notch; a page turns once they add up to one.
+    // Touchpads report fractions of a notch, or pixels; a page turns once
+    // they add up to one notch.
     let scrolled = Cell::new(0.0);
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     scroll.connect_scroll({
         let sender = sender.clone();
         move |controller, _, dy| {
+            let dy = if controller.unit() == gdk::ScrollUnit::Surface {
+                dy / SURFACE_PER_NOTCH
+            } else {
+                dy
+            };
             let zooming = controller
                 .current_event_state()
                 .contains(gdk::ModifierType::CONTROL_MASK);

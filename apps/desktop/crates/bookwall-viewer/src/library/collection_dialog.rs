@@ -82,7 +82,8 @@ impl CollectionDialog {
             .build();
         dialog.connect_closed({
             let sender = sender.clone();
-            move |_| sender.input(LibraryInput::ClosePicker)
+            let id = picker.dialog;
+            move |_| sender.input(LibraryInput::ClosePicker(id))
         });
         dialog.present(Some(parent));
 

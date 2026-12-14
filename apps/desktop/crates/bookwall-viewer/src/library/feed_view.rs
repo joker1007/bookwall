@@ -745,7 +745,7 @@ fn show_book_menu(
         (
             card.actions.favorite,
             "お気に入りに追加",
-            LibraryInput::AddFavorite as fn(usize) -> LibraryInput,
+            LibraryInput::AddFavorite as fn(String) -> LibraryInput,
         ),
         (
             card.actions.collect,
@@ -759,12 +759,14 @@ fn show_book_menu(
             &gtk::Label::builder().label(label).xalign(0.0).build(),
         ));
         item.connect_clicked({
-            let (popover, sender, entry) = (popover.downgrade(), sender.clone(), card.entry);
+            let (popover, sender, book) = (popover.downgrade(), sender.clone(), card.book.clone());
             move |_| {
                 if let Some(popover) = popover.upgrade() {
                     popover.popdown();
                 }
-                sender.input(input(entry));
+                if let Some(book) = &book {
+                    sender.input(input(book.clone()));
+                }
             }
         });
         items.append(&item);

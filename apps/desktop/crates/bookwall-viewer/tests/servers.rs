@@ -101,8 +101,11 @@ fn a_form_that_is_not_valid_stays_open_with_the_reason() {
             .assert_editor_error("名前を入力してください");
         assert_eq!(library.servers(), []);
 
+        let dialog = library.editor_dialog();
         library
-            .send(LibraryInput::CloseEditor)
+            .send(LibraryInput::CloseEditor(dialog - 1))
+            .assert_editor_open(true)
+            .send(LibraryInput::CloseEditor(dialog))
             .assert_editor_open(false);
     });
 }

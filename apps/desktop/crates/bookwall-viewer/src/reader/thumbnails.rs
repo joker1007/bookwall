@@ -18,6 +18,9 @@ use super::window::{ReaderCommand, ReaderWindow};
 pub(super) const THUMBNAIL_SIDE: u32 = 320;
 /// Memory spent on thumbnails per reader window, in bytes: several hundred of them.
 const THUMBNAIL_CACHE_BUDGET: usize = 96 * 1024 * 1024;
+/// Thumbnails made at once. More would hold up the pages being read: a PDF
+/// has a single renderer, and a remote book fetches each page it shows.
+const THUMBNAIL_WORKERS: usize = 2;
 
 /// The result of making a thumbnail on a worker thread.
 #[derive(Debug)]
@@ -33,16 +36,22 @@ pub(super) type SharedThumbnails = Rc<RefCell<Thumbnails>>;
 pub(super) struct Thumbnails {
     source: Arc<dyn PageSource>,
     cache: PageCache<usize, gdk::Texture>,
-    pending: HashSet<usize>,
+    /// Pages waiting for a worker, oldest request first.
+    queue: Vec<usize>,
+    /// Pages a worker is making a thumbnail of.
+    running: HashSet<usize>,
     /// The grid cells showing each page right now, to fill in once it is loaded.
     bound: HashMap<usize, glib::WeakRef<gtk::Picture>>,
+    /// The page last asked for outside the grid, by the page slider.
+    latest: Option<usize>,
 }
 
 impl std::fmt::Debug for Thumbnails {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Thumbnails")
             .field("cached", &self.cache.len())
-            .field("pending", &self.pending)
+            .field("queue", &self.queue)
+            .field("running", &self.running)
             .finish_non_exhaustive()
     }
 }
@@ -52,12 +61,14 @@ impl Thumbnails {
         Rc::new(RefCell::new(Self {
             source,
             cache: PageCache::new(THUMBNAIL_CACHE_BUDGET),
-            pending: HashSet::new(),
+            queue: Vec::new(),
+            running: HashSet::new(),
             bound: HashMap::new(),
+            latest: None,
         }))
     }
 
-    /// The thumbnail of a page if it is ready; otherwise starts making it.
+    /// The thumbnail of a page if it is ready; otherwise queues it to be made.
     pub(super) fn request(
         &mut self,
         index: usize,
@@ -66,7 +77,28 @@ impl Thumbnails {
         if let Some(texture) = self.cache.get(&index) {
             return Some(texture.clone());
         }
-        if index < self.source.page_count() && self.pending.insert(index) {
+        if !self.bound.contains_key(&index) {
+            self.latest = Some(index);
+        }
+        let known = self.running.contains(&index) || self.queue.contains(&index);
+        if index < self.source.page_count() && !known {
+            self.queue.push(index);
+        }
+        self.start(sender);
+        None
+    }
+
+    /// Hands the latest requests still wanted to the free workers: those
+    /// are on screen, while older ones have often been scrolled past.
+    fn start(&mut self, sender: &ComponentSender<ReaderWindow>) {
+        while self.running.len() < THUMBNAIL_WORKERS {
+            let Some(index) = self.queue.pop() else {
+                break;
+            };
+            if !self.bound.contains_key(&index) && self.latest != Some(index) {
+                continue;
+            }
+            self.running.insert(index);
             let source = Arc::clone(&self.source);
             sender.spawn_oneshot_command(move || {
                 let image = source
@@ -75,12 +107,16 @@ impl Thumbnails {
                 ReaderCommand::Thumbnail(ThumbnailLoaded { index, image })
             });
         }
-        None
     }
 
-    pub(super) fn finish(&mut self, loaded: ThumbnailLoaded) {
+    pub(super) fn finish(
+        &mut self,
+        loaded: ThumbnailLoaded,
+        sender: &ComponentSender<ReaderWindow>,
+    ) {
         let index = loaded.index;
-        self.pending.remove(&index);
+        self.running.remove(&index);
+        self.start(sender);
         match loaded.image.and_then(texture_from) {
             Ok((texture, cost)) => {
                 if let Some(picture) = self.bound.get(&index).and_then(glib::WeakRef::upgrade) {
@@ -103,5 +139,8 @@ impl Thumbnails {
 
     pub(super) fn unbind(&mut self, index: usize) {
         self.bound.remove(&index);
+        if self.latest != Some(index) {
+            self.queue.retain(|queued| *queued != index);
+        }
     }
 }

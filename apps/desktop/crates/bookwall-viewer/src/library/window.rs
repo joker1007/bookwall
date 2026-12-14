@@ -51,8 +51,8 @@ impl fmt::Debug for LibraryInit {
 pub enum LibraryInput {
     AddServer,
     EditServer(ServerId),
-    /// Leave the editor without saving.
-    CloseEditor,
+    /// The editor dialog with this id was closed, without saving.
+    CloseEditor(u64),
     /// Save what the editor holds.
     SubmitServer(ServerForm),
     /// See whether the server the editor holds can be reached.
@@ -89,13 +89,14 @@ pub enum LibraryInput {
     /// Open the book that follows this one in the feed it was opened from,
     /// in place of its reader window.
     OpenAfter(RemoteBook),
-    /// Mark a book of the feed on top as a favorite, by its position in the feed.
-    AddFavorite(usize),
-    /// Choose the collection a book of the feed on top is added to.
-    PickCollection(usize),
+    /// Mark a book of the feed on top as a favorite, by its id.
+    AddFavorite(String),
+    /// Choose the collection a book of the feed on top is added to, by its id.
+    PickCollection(String),
     /// Add the book being picked for to a collection, by its position in the list.
     AddToCollection(usize),
-    ClosePicker,
+    /// The collection dialog with this id was closed.
+    ClosePicker(u64),
     /// See again how much the disk cache holds.
     MeasureCache,
     /// Show the sidebar, or hide it.
@@ -122,8 +123,17 @@ pub enum LibraryCommand {
     },
     /// The keyring was updated, or could not be.
     SecretStored(Result<(), String>),
+    /// A server was saved and the keyring updated for it, or not.
+    ServerSaved {
+        server: ServerId,
+        /// Whether its catalog was being browsed, to open it again.
+        reopen: bool,
+        stored: Result<(), String>,
+    },
     FeedLoaded {
         page: u64,
+        /// Where it was fetched from: the page may have moved on since.
+        url: url::Url,
         /// The connection the feed was fetched over.
         catalog: Option<Arc<Catalog>>,
         feed: Result<Feed, String>,
@@ -166,6 +176,8 @@ pub struct Opening {
 /// The server being added or edited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Editor {
+    /// Tells this editor's dialog from those closed before.
+    dialog: u64,
     editing: Option<ServerId>,
     error: Option<String>,
     connection: Connection,
@@ -174,6 +186,12 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// Which dialog shows this editor: a close from an earlier one is ignored.
+    #[must_use]
+    pub fn dialog(&self) -> u64 {
+        self.dialog
+    }
+
     /// The server being edited, or `None` when one is being added.
     #[must_use]
     pub fn editing(&self) -> Option<ServerId> {
@@ -217,6 +235,8 @@ pub struct LibraryWindow {
     auto_connect: Option<ServerId>,
     /// The bytes the disk cache held when last measured.
     cache_used: u64,
+    /// Counts the dialogs opened, to know which one a close is from.
+    dialogs: u64,
     /// Whether the sidebar is shown while a catalog is browsed.
     sidebar: bool,
     /// The libraries of the server being browsed, for the sidebar.
@@ -337,7 +357,9 @@ impl LibraryWindow {
     }
 
     fn open_editor(&mut self, editing: Option<ServerId>) {
+        self.dialogs += 1;
         self.editor = Some(Editor {
+            dialog: self.dialogs,
             editing,
             error: None,
             connection: Connection::Untested,
@@ -370,6 +392,15 @@ impl LibraryWindow {
         };
         self.editor = None;
         self.reload_servers();
+        // The catalog is connected with what the server was before.
+        let reopen = self
+            .browsing
+            .as_ref()
+            .is_some_and(|browsing| browsing.server.id == server);
+        if reopen {
+            self.browsing = None;
+            self.libraries.clear();
+        }
         let auto_connect = if form.auto_connect {
             Some(server)
         } else {
@@ -387,13 +418,18 @@ impl LibraryWindow {
             } else {
                 Ok(())
             };
-            LibraryCommand::SecretStored(stored.map_err(|error| {
+            let stored = stored.map_err(|error| {
                 tracing::warn!(
                     error = &error as &dyn std::error::Error,
                     "cannot store a secret"
                 );
                 "パスワードをキーリングに保存できませんでした。今回の起動中のみ有効です".to_owned()
-            }))
+            });
+            LibraryCommand::ServerSaved {
+                server,
+                reopen,
+                stored,
+            }
         });
     }
 
@@ -565,6 +601,7 @@ impl Component for LibraryWindow {
             picker: None,
             auto_connect,
             cache_used: 0,
+            dialogs: 0,
             sidebar,
             libraries: Vec::new(),
         };
@@ -790,14 +827,25 @@ impl Component for LibraryWindow {
                     self.open_editor(Some(server));
                 }
             }
-            LibraryInput::CloseEditor => self.editor = None,
+            LibraryInput::CloseEditor(dialog) => {
+                if self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.dialog == dialog)
+                {
+                    self.editor = None;
+                }
+            }
             LibraryInput::SubmitServer(form) => self.submit(form, &sender),
             LibraryInput::TestConnection(form) => self.test_connection(form, &sender),
             LibraryInput::DeleteServer(server) => self.delete(server, &sender),
             LibraryInput::OpenServer(server) => self.open_server(server, &sender),
             LibraryInput::OpenEntry(entry) => self.open_entry(entry, &sender),
             LibraryInput::OpenFacet(facet) => self.open_facet(facet, &sender),
-            LibraryInput::ReloadFeed => self.load_top_feed(&sender),
+            LibraryInput::ReloadFeed => {
+                self.covers.borrow_mut().retry_failed();
+                self.load_top_feed(&sender);
+            }
             LibraryInput::RefreshProgress => self.refresh_progress(&sender),
             LibraryInput::CloseFeed => self.close_feed(None),
             LibraryInput::FeedClosed(page) => self.close_feed(Some(page)),
@@ -828,12 +876,20 @@ impl Component for LibraryWindow {
             LibraryInput::NeedCover(url) => self.covers.borrow_mut().want(&url),
             LibraryInput::CoverUnneeded(url) => self.covers.borrow_mut().forget(&url),
             LibraryInput::OpenAfter(book) => self.open_after(book, &sender),
-            LibraryInput::AddFavorite(entry) => self.add_favorite(entry, &sender),
-            LibraryInput::PickCollection(entry) => self.pick_collection(entry, &sender),
+            LibraryInput::AddFavorite(book) => self.add_favorite(&book, &sender),
+            LibraryInput::PickCollection(book) => self.pick_collection(&book, &sender),
             LibraryInput::AddToCollection(collection) => {
                 self.add_to_collection(collection, &sender);
             }
-            LibraryInput::ClosePicker => self.picker = None,
+            LibraryInput::ClosePicker(dialog) => {
+                if self
+                    .picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.dialog == dialog)
+                {
+                    self.picker = None;
+                }
+            }
             LibraryInput::MeasureCache => {}
             LibraryInput::ToggleSidebar => self.set_sidebar(!self.sidebar),
             LibraryInput::OpenSection(section) => self.open_section(section, &sender),
@@ -869,12 +925,25 @@ impl Component for LibraryWindow {
             }
             LibraryCommand::SecretStored(Ok(())) => {}
             LibraryCommand::SecretStored(Err(notice)) => self.notices.push(notice),
+            LibraryCommand::ServerSaved {
+                server,
+                reopen,
+                stored,
+            } => {
+                if let Err(notice) = stored {
+                    self.notices.push(notice);
+                }
+                if reopen && self.browsing.is_none() {
+                    self.open_server(server, &sender);
+                }
+            }
             LibraryCommand::FeedLoaded {
                 page,
+                url,
                 catalog,
                 feed,
             } => {
-                self.feed_loaded(page, catalog, feed);
+                self.feed_loaded(page, &url, catalog, feed);
                 self.fetch_libraries(page, &sender);
             }
             LibraryCommand::CoverLoaded { url, image } => {
@@ -1233,6 +1302,7 @@ impl LibraryWindow {
             let (catalog, feed) = fetch_feed(&server, catalog, &*secrets, &cache, &url);
             LibraryCommand::FeedLoaded {
                 page: id,
+                url,
                 catalog,
                 feed,
             }
@@ -1242,6 +1312,7 @@ impl LibraryWindow {
     fn feed_loaded(
         &mut self,
         page: u64,
+        url: &url::Url,
         catalog: Option<Arc<Catalog>>,
         feed: Result<Feed, String>,
     ) {
@@ -1254,6 +1325,10 @@ impl LibraryWindow {
         };
         if browsing.catalog.is_none() {
             browsing.catalog = catalog;
+        }
+        // Another facet was chosen while this one was on the way.
+        if browsing.pages[index].url != *url {
+            return;
         }
         if index == 0
             && let Ok(feed) = &feed
@@ -1407,26 +1482,28 @@ impl LibraryWindow {
         }
     }
 
-    /// The book at `entry` of the feed on top with the number in its id, the
-    /// link of that feed that `link` picks, and the connection to act through.
+    /// The book with the id `book` in the feed on top, with the number in
+    /// its id, the link of that feed that `link` picks, and the connection
+    /// to act through.
     fn book_action(
         &self,
-        entry: usize,
+        book: &str,
         link: impl FnOnce(&FeedLinks) -> Option<&str>,
     ) -> Option<(i64, String, url::Url, Arc<Catalog>)> {
         let browsing = self.browsing.as_ref()?;
         let page = browsing.pages.last()?;
         let feed = page.feed()?;
-        let Entry::Book(book) = feed.entries.get(entry)? else {
-            return None;
-        };
+        let book = feed.entries.iter().find_map(|entry| match entry {
+            Entry::Book(found) if found.id == book => Some(found),
+            Entry::Book(_) | Entry::Navigation(_) => None,
+        })?;
         let url = page.url.join(link(&feed.links)?).ok()?;
         let catalog = browsing.catalog.clone()?;
         Some((book.numeric_id()?, book.title.clone(), url, catalog))
     }
 
-    fn add_favorite(&mut self, entry: usize, sender: &ComponentSender<Self>) {
-        let action = self.book_action(entry, |links| links.favorites.as_deref());
+    fn add_favorite(&mut self, book: &str, sender: &ComponentSender<Self>) {
+        let action = self.book_action(book, |links| links.favorites.as_deref());
         let Some((book, title, url, catalog)) = action else {
             return;
         };
@@ -1441,12 +1518,14 @@ impl LibraryWindow {
         });
     }
 
-    fn pick_collection(&mut self, entry: usize, sender: &ComponentSender<Self>) {
-        let action = self.book_action(entry, |links| links.collections.as_deref());
+    fn pick_collection(&mut self, book: &str, sender: &ComponentSender<Self>) {
+        let action = self.book_action(book, |links| links.collections.as_deref());
         let Some((book, title, url, catalog)) = action else {
             return;
         };
+        self.dialogs += 1;
         self.picker = Some(CollectionPicker {
+            dialog: self.dialogs,
             book,
             title,
             state: PickerState::Loading,

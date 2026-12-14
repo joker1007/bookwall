@@ -198,7 +198,8 @@ impl ServerDialog {
         });
         dialog.connect_closed({
             let sender = sender.clone();
-            move |_| sender.input(LibraryInput::CloseEditor)
+            let id = editor.dialog();
+            move |_| sender.input(LibraryInput::CloseEditor(id))
         });
         dialog.present(Some(parent));
 

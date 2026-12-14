@@ -14,6 +14,7 @@ use relm4::gtk::gdk;
 use url::Url;
 
 use super::servers::describe_remote;
+use crate::reader::texture::describe;
 
 /// Covers are scaled down to fit a square of this many pixels.
 const COVER_SIDE: u32 = 320;
@@ -262,6 +263,8 @@ pub enum PickerState {
 /// Choosing the collection a book is added to.
 #[derive(Debug)]
 pub struct CollectionPicker {
+    /// Tells this picker's dialog from those closed before.
+    pub(super) dialog: u64,
     /// The number in the book's id.
     pub(super) book: i64,
     pub(super) title: String,
@@ -327,6 +330,11 @@ impl Covers {
     #[must_use]
     pub fn is_loaded(&self, url: &str) -> bool {
         self.textures.contains(url)
+    }
+
+    /// Lets the covers that could not be fetched be tried again.
+    pub(super) fn retry_failed(&mut self) {
+        self.failed.clear();
     }
 
     /// Notes that a cell shows the cover at `url`, to fetch it unless it is
@@ -410,13 +418,24 @@ pub(super) fn fetch_feed(
     let catalog = match catalog {
         Some(catalog) => catalog,
         None => {
-            let secret = secrets.secret(server.id).unwrap_or_else(|error| {
-                tracing::warn!(
-                    error = &error as &dyn std::error::Error,
-                    "cannot read a secret"
-                );
-                None
-            });
+            let secret = match secrets.secret(server.id) {
+                Ok(secret) => secret,
+                Err(error) => {
+                    tracing::warn!(
+                        error = &error as &dyn std::error::Error,
+                        "cannot read a secret"
+                    );
+                    // Going on without it would only be refused, as if the
+                    // password were wrong.
+                    if server.profile.auth().needs_secret() {
+                        let reason = describe(&error);
+                        let notice =
+                            format!("キーリングからパスワードを読めませんでした: {reason}");
+                        return (None, Err(notice));
+                    }
+                    None
+                }
+            };
             match Remote::new(&server.profile, secret.as_deref()) {
                 Ok(remote) => Arc::new(Catalog::new(server.id, remote, Arc::clone(cache))),
                 Err(error) => return (None, Err(describe_remote(&error))),

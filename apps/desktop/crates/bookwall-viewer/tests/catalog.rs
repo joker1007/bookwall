@@ -135,6 +135,29 @@ fn feeds_are_browsed_down_and_back() {
 }
 
 #[test]
+fn editing_the_server_being_browsed_connects_again_with_what_was_saved() {
+    AppRobot::run(|app| {
+        let (cwd, server) = (TempDir::new().expect("tempdir"), library_server());
+        app.launch(cwd.path(), &[]);
+        let library = browse(app, &server);
+        library.open("Recent").await_feed();
+
+        let saved = library.server();
+        library
+            .send(LibraryInput::EditServer(saved.id))
+            .save(ServerForm {
+                secret: Some("wrong".to_owned()),
+                ..ServerForm::of(&saved)
+            });
+        app.await_secret(saved.id, Some("wrong"));
+        library.await_feed();
+        assert_eq!(library.feed_titles(), ["Home"]);
+        let failure = library.feed_failure().expect("the new password is refused");
+        assert!(failure.contains("認証に失敗しました"), "{failure}");
+    });
+}
+
+#[test]
 fn a_feed_is_narrowed_down_to_the_entries_holding_every_word_typed() {
     AppRobot::run(|app| {
         let (cwd, server) = (TempDir::new().expect("tempdir"), library_server());
