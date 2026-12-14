@@ -266,6 +266,13 @@ impl ReaderRobot {
         close(&self.window);
     }
 
+    /// Closes the window and returns its widgets.
+    pub fn close_for_good(self) -> Vec<glib::WeakRef<gtk::Widget>> {
+        let tree = widget_tree(&self.window);
+        close(&self.window);
+        tree
+    }
+
     pub fn assert_book(&self, kind: LocalKind, path: &Path) -> &Self {
         let (actual_kind, actual_path) = self.inspect(|reader| match reader.origin() {
             BookOrigin::Local(target) => (target.kind, target.path.clone()),
@@ -538,6 +545,48 @@ fn find_widget<W: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<W> {
     None
 }
 
+/// Weak references to `root` and every widget under it, popovers included.
+pub fn widget_tree(root: &impl IsA<gtk::Widget>) -> Vec<glib::WeakRef<gtk::Widget>> {
+    let mut tree = Vec::new();
+    let mut pending = vec![root.clone().upcast::<gtk::Widget>()];
+    while let Some(widget) = pending.pop() {
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            child = current.next_sibling();
+            pending.push(current);
+        }
+        tree.push(widget.downgrade());
+    }
+    tree
+}
+
+/// Waits until none of `tree` is alive, naming the types of those that stay.
+pub fn await_released(tree: &[glib::WeakRef<gtk::Widget>]) {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    let context = glib::MainContext::default();
+    loop {
+        let alive: Vec<gtk::Widget> = tree.iter().filter_map(glib::WeakRef::upgrade).collect();
+        if alive.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            let mut types = std::collections::BTreeMap::<String, usize>::new();
+            for widget in &alive {
+                *types.entry(widget.type_().name().to_owned()).or_default() += 1;
+            }
+            panic!(
+                "{} of {} widgets are still alive: {types:?}",
+                alive.len(),
+                tree.len()
+            );
+        }
+        drop(alive);
+        if !context.iteration(false) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 impl LibraryRobot<'_> {
     pub fn send(&self, input: LibraryInput) -> &Self {
         self.app
@@ -764,45 +813,47 @@ impl LibraryRobot<'_> {
             .expect("the library window is still open")
     }
 
-    /// Weak references to the cells of the feed on screen and to its facet
-    /// popover, once its grid has cells.
-    pub fn await_feed_widgets(&self) -> Vec<glib::WeakRef<gtk::Widget>> {
+    /// The widgets of the feed on screen, once its grid has cells.
+    pub fn await_feed_tree(&self) -> Vec<glib::WeakRef<gtk::Widget>> {
+        let page = || {
+            self.app
+                .app
+                .with_library(|library| {
+                    let root = library.widget().clone().upcast::<gtk::Widget>();
+                    let navigation = find_widget::<adw::NavigationView>(&root)
+                        .expect("the library has a navigation view");
+                    navigation.visible_page().expect("a feed is shown")
+                })
+                .expect("the library window is still open")
+        };
         wait_until("the feed on screen has cells", || {
-            self.feed_widgets().len() > 1
+            let grid = find_widget::<gtk::GridView>(page().upcast_ref());
+            grid.and_then(|grid| grid.first_child()).is_some()
         });
-        self.feed_widgets()
+        widget_tree(&page())
     }
 
-    fn feed_widgets(&self) -> Vec<glib::WeakRef<gtk::Widget>> {
-        self.app
+    /// Closes the dialog over the library as its own buttons would, and
+    /// returns its widgets.
+    pub fn close_dialog(&self) -> Vec<glib::WeakRef<gtk::Widget>> {
+        let dialog = self
+            .app
             .app
             .with_library(|library| {
                 let root = library.widget().clone().upcast::<gtk::Widget>();
-                let navigation = find_widget::<adw::NavigationView>(&root)
-                    .expect("the library has a navigation view");
-                let page = navigation.visible_page().expect("a feed is shown");
-                let grid =
-                    find_widget::<gtk::GridView>(page.upcast_ref()).expect("the feed has a grid");
-                let mut widgets = Vec::new();
-                let mut item = grid.first_child();
-                while let Some(shown) = item {
-                    widgets.extend(shown.first_child().map(|cell| cell.downgrade()));
-                    item = shown.next_sibling();
-                }
-                let facets = find_widget::<gtk::MenuButton>(page.upcast_ref())
-                    .and_then(|button| button.popover());
-                widgets.extend(facets.map(|popover| popover.upcast::<gtk::Widget>().downgrade()));
-                widgets
+                find_widget::<adw::Dialog>(&root)
             })
             .expect("the library window is still open")
-    }
-
-    /// Waits until none of `widgets` is alive.
-    pub fn await_released(&self, widgets: &[glib::WeakRef<gtk::Widget>]) -> &Self {
-        wait_until("the widgets are released", || {
-            widgets.iter().all(|widget| widget.upgrade().is_none())
-        });
-        self
+            .or_else(|| {
+                gtk::Window::list_toplevels()
+                    .iter()
+                    .find_map(find_widget::<adw::Dialog>)
+            })
+            .expect("a dialog is open");
+        let tree = widget_tree(&dialog);
+        dialog.close();
+        settle();
+        tree
     }
 
     /// The titles of the entries of the feed on top the filter lets through.

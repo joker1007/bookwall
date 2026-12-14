@@ -264,10 +264,9 @@ fn a_closed_feed_lets_go_of_its_widgets() {
         app.launch(cwd.path(), &[]);
         let library = browse(app, &server);
         library.open("Recent").await_feed();
-        let widgets = library.await_feed_widgets();
-        library
-            .send(LibraryInput::CloseFeed)
-            .await_released(&widgets);
+        let tree = library.await_feed_tree();
+        library.send(LibraryInput::CloseFeed);
+        robot::await_released(&tree);
     });
 }
 
