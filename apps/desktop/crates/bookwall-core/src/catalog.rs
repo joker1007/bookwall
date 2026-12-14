@@ -280,7 +280,7 @@ impl Catalog {
         }
         let url = feed
             .join(&acquisition.href)
-            .map_err(|_| BookFileError::NoFile)?;
+            .map_err(BookFileError::InvalidUrl)?;
         let path = self
             .cache
             .put_with(&key, |file| self.remote.download(&url, file))?;
@@ -326,6 +326,8 @@ fn is_cbz(acquisition: &Acquisition) -> bool {
 pub enum BookFileError {
     #[error("the catalog offers no file for the book")]
     NoFile,
+    #[error("the catalog links the book's file at an invalid address")]
+    InvalidUrl(#[source] url::ParseError),
     #[error("cannot download the book")]
     Download(#[from] RemoteError),
 }

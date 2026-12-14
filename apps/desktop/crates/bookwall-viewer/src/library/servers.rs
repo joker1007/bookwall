@@ -112,6 +112,9 @@ pub(super) fn describe_remote(error: &RemoteError) -> String {
         RemoteError::Feed(_) => "OPDS フィードではない応答が返りました".to_owned(),
         RemoteError::Answer(_) => "サーバーの応答を解釈できませんでした".to_owned(),
         RemoteError::Store(_) => "ダウンロードした内容を保存できませんでした".to_owned(),
+        RemoteError::TooLarge { limit } => {
+            format!("サーバーの応答が大きすぎます ({} MiB 超)", limit >> 20)
+        }
     }
 }
 

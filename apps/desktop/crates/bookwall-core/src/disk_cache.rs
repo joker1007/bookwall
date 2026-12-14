@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -79,10 +78,16 @@ fn file_name(name: &str) -> String {
     if safe.len() <= MAX_NAME {
         return safe;
     }
-    let mut hasher = DefaultHasher::new();
-    name.hash(&mut hasher);
     safe.truncate(MAX_NAME - 17);
-    format!("{safe}~{:016x}", hasher.finish())
+    format!("{safe}~{:016x}", fnv1a(name.as_bytes()))
+}
+
+/// A hash that stays the same across Rust releases, unlike `DefaultHasher`,
+/// so that the names of files kept from earlier runs are found again.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 #[derive(Debug)]
@@ -205,7 +210,11 @@ impl DiskCache {
         match fs::read(&path) {
             Ok(bytes) => Some(bytes),
             Err(_) => {
-                self.index().remove(&key.relative_path());
+                let mut index = self.index();
+                // It may have been written again since the read failed.
+                if !path.is_file() {
+                    index.remove(&key.relative_path());
+                }
                 None
             }
         }
@@ -260,10 +269,12 @@ impl DiskCache {
         let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
         write(temporary.as_file_mut())?;
         let size = temporary.as_file().metadata()?.len();
-        temporary.persist(&path).map_err(|error| error.error)?;
 
         let shed = {
             let mut index = self.index();
+            // Put in place under the index's lock, or a clean-up of the old
+            // entry could take the new file for one it forgot.
+            temporary.persist(&path).map_err(|error| error.error)?;
             index.insert(relative.clone(), size);
             if index.total > self.capacity {
                 // Room is made for more than this entry, so that a full
@@ -290,7 +301,9 @@ impl DiskCache {
         for path in paths {
             index.remove(&path);
         }
-        // Best effort: files left behind are found again at the next start.
+        // Readers of the index are not held up while the files go. Best
+        // effort: files left behind are found again at the next start.
+        drop(index);
         let _ = fs::remove_dir_all(self.root.join(prefix));
     }
 
@@ -361,6 +374,13 @@ mod tests {
         let name = file_name(&long);
         assert_eq!(name.len(), MAX_NAME);
         assert_ne!(name, file_name(&"x".repeat(501)));
+    }
+
+    #[test]
+    fn long_names_hash_the_same_in_every_build() {
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a(b"foobar"), 0x8594_4171_f739_67e8);
     }
 
     #[test]

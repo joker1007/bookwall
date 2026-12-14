@@ -26,8 +26,15 @@ CREATE TABLE IF NOT EXISTS epub_positions (
     fraction   REAL NOT NULL,
     updated_at INTEGER NOT NULL
 ) STRICT;
-CREATE TABLE IF NOT EXISTS servers (
-    id                   INTEGER PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) STRICT;
+";
+
+const SERVERS_TABLE: &str = "
+CREATE TABLE servers (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
     name                 TEXT NOT NULL,
     base_url             TEXT NOT NULL,
     auth                 TEXT NOT NULL,
@@ -35,10 +42,6 @@ CREATE TABLE IF NOT EXISTS servers (
     accept_invalid_certs INTEGER NOT NULL,
     progress_sync        TEXT,
     created_at           INTEGER NOT NULL
-) STRICT;
-CREATE TABLE IF NOT EXISTS app_settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
 ) STRICT;
 ";
 
@@ -129,6 +132,16 @@ impl Store {
 
     fn with_connection(connection: Connection) -> Result<Self, StoreError> {
         connection.execute_batch(SCHEMA)?;
+        let has_servers: bool = connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'servers')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_servers {
+            never_reuse_server_ids(&connection)?;
+        } else {
+            connection.execute_batch(SERVERS_TABLE)?;
+        }
         Ok(Self { connection })
     }
 
@@ -522,6 +535,32 @@ impl ServerRow {
     }
 }
 
+/// Rebuilds a `servers` table made before ids were kept from being reused:
+/// the cache and the keyring know servers by id, so a new server must not
+/// inherit what a deleted one left.
+fn never_reuse_server_ids(connection: &Connection) -> Result<(), StoreError> {
+    let sql: String = connection.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'servers'",
+        [],
+        |row| row.get(0),
+    )?;
+    if sql.contains("AUTOINCREMENT") {
+        return Ok(());
+    }
+    let columns =
+        "id, name, base_url, auth, username, accept_invalid_certs, progress_sync, created_at";
+    connection.execute_batch(&format!(
+        "BEGIN;
+         ALTER TABLE servers RENAME TO servers_reused_ids;
+         {servers}
+         INSERT INTO servers ({columns}) SELECT {columns} FROM servers_reused_ids;
+         DROP TABLE servers_reused_ids;
+         COMMIT;",
+        servers = SERVERS_TABLE,
+    ))?;
+    Ok(())
+}
+
 fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -652,6 +691,58 @@ mod tests {
                 progress_sync: None,
             }]
         );
+    }
+
+    fn profile(name: &str) -> ServerProfile {
+        ServerProfile::new(
+            name,
+            "https://books.example/opds",
+            Auth::None,
+            CertificatePolicy::Verify,
+        )
+        .expect("valid")
+    }
+
+    #[test]
+    fn a_deleted_server_id_is_never_given_again() {
+        let store = Store::in_memory().expect("store");
+        let first = store.add_server(&profile("First")).expect("added");
+        let second = store.add_server(&profile("Second")).expect("added");
+        store.delete_server(second).expect("deleted");
+        let third = store.add_server(&profile("Third")).expect("added");
+        assert_ne!(third, second);
+        assert_ne!(third, first);
+    }
+
+    #[test]
+    fn servers_of_an_older_database_keep_their_ids_and_none_is_reused() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("bookwall.sqlite3");
+        {
+            let old = Connection::open(&path).expect("opens");
+            old.execute_batch(
+                "CREATE TABLE servers (
+                     id INTEGER PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL,
+                     auth TEXT NOT NULL, username TEXT, accept_invalid_certs INTEGER NOT NULL,
+                     progress_sync TEXT, created_at INTEGER NOT NULL
+                 ) STRICT;
+                 INSERT INTO servers VALUES
+                     (1, 'Home', 'https://books.example/opds', 'none', NULL, 0, NULL, 0),
+                     (2, 'Work', 'https://work.example/opds', 'none', NULL, 0, '/p', 0);",
+            )
+            .expect("old schema");
+        }
+        let store = Store::open(&path).expect("store");
+        let servers = store.servers().expect("listed");
+        let ids: Vec<ServerId> = servers.iter().map(|server| server.id).collect();
+        assert_eq!(ids, [ServerId::new(1), ServerId::new(2)]);
+        assert_eq!(servers[1].progress_sync.as_deref(), Some("/p"));
+
+        store.delete_server(ServerId::new(2)).expect("deleted");
+        let added = store.add_server(&profile("New")).expect("added");
+        assert_eq!(added, ServerId::new(3));
+        drop(store);
+        Store::open(&path).expect("opens again without rebuilding");
     }
 
     #[test]

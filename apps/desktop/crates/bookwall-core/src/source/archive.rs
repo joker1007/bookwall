@@ -10,6 +10,10 @@ use super::{OpenError, PageError, PageSource, has_image_extension};
 use crate::natural_order;
 use crate::page::PageImage;
 
+/// Largest image file read out of an archive. An entry's stated size is not
+/// trusted: a small compressed entry can claim, or inflate to, gigabytes.
+const MAX_ENTRY_BYTES: u64 = 256 << 20;
+
 /// The images of a ZIP or CBZ archive, read straight out of it.
 #[derive(Debug)]
 pub struct ArchiveSource {
@@ -78,10 +82,9 @@ impl ArchiveSource {
 
     fn read_entry(&self, entry: usize) -> Result<Vec<u8>, PageError> {
         let mut archive = self.archive.lock().expect("archive lock poisoned");
-        let mut file = archive.by_index(entry).map_err(PageError::read)?;
-        let mut encoded = Vec::with_capacity(usize::try_from(file.size()).unwrap_or_default());
-        file.read_to_end(&mut encoded).map_err(PageError::read)?;
-        Ok(encoded)
+        let file = archive.by_index(entry).map_err(PageError::read)?;
+        let stated = file.size();
+        read_limited(file, stated, MAX_ENTRY_BYTES)
     }
 }
 
@@ -104,6 +107,19 @@ impl PageSource for ArchiveSource {
     }
 }
 
+/// Reads at most `limit` bytes of an entry that claims to hold `stated`.
+fn read_limited(entry: impl Read, stated: u64, limit: u64) -> Result<Vec<u8>, PageError> {
+    let mut encoded = Vec::with_capacity(usize::try_from(stated.min(limit)).unwrap_or_default());
+    entry
+        .take(limit + 1)
+        .read_to_end(&mut encoded)
+        .map_err(PageError::read)?;
+    if encoded.len() as u64 > limit {
+        return Err(PageError::TooLarge { limit });
+    }
+    Ok(encoded)
+}
+
 /// Entry names that are not UTF-8 are usually CP932 in Japanese archives made
 /// on Windows. Mirrors the server's `Parsers.decode_entry_name`.
 fn decode_entry_name(raw: &[u8]) -> String {
@@ -117,6 +133,14 @@ fn decode_entry_name(raw: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entry_is_read_up_to_the_limit_whatever_size_it_claims() {
+        let read = read_limited(&b"0123"[..], u64::MAX, 4).expect("within the limit");
+        assert_eq!(read, b"0123");
+        let larger = read_limited(&b"01234"[..], 2, 4);
+        assert!(matches!(larger, Err(PageError::TooLarge { limit: 4 })));
+    }
 
     #[test]
     fn utf8_entry_names_are_kept() {

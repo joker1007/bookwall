@@ -73,6 +73,8 @@ pub enum PageError {
     Read(#[source] BoxError),
     #[error("cannot decode the page image")]
     Decode(#[source] BoxError),
+    #[error("the page is larger than {limit} bytes")]
+    TooLarge { limit: u64 },
 }
 
 impl PageError {
