@@ -62,8 +62,11 @@ pub(super) struct Pages {
     cache: PageCache<usize, gdk::Texture>,
     /// Pages being loaded by a worker.
     pending: HashSet<usize>,
-    /// Pages that could not be loaded, with the reason.
+    /// Pages that could not be loaded, with the reason. Forgotten once they
+    /// are no longer wanted, so that they are tried again on the way back.
     failed: HashMap<usize, String>,
+    /// What the largest page loaded so far costs, to guess at those to come.
+    typical_cost: usize,
     /// The current page, shared with workers so they can skip stale requests.
     focus: Arc<AtomicUsize>,
     saver: Rc<ProgressSaver>,
@@ -98,6 +101,7 @@ impl Pages {
             cache: PageCache::new(PAGE_CACHE_BUDGET),
             pending: HashSet::new(),
             failed: HashMap::new(),
+            typical_cost: 0,
             saver,
             selection: None,
             selection_round: 0,
@@ -194,7 +198,8 @@ impl Pages {
         let per_slot = if self.session.spread_enabled() { 2 } else { 1 };
         let reach = PREFETCH_AHEAD * per_slot;
 
-        let mut wanted = self.session.visible_pages();
+        let visible = self.session.visible_pages();
+        let mut wanted = visible.clone();
         let around = prefetch_order(
             current,
             self.session.page_count(),
@@ -206,8 +211,17 @@ impl Pages {
                 wanted.push(page);
             }
         }
-        for index in wanted {
-            // Looking a page up keeps it from being evicted while it is wanted.
+        self.failed.retain(|index, _| wanted.contains(index));
+        // Pages around are loaded only as far as they all fit in the cache
+        // with those on screen: one more would push out the oldest, which
+        // would be loaded again, round and round.
+        let mut planned = 0_usize;
+        for (position, &index) in wanted.iter().enumerate() {
+            let cost = self.cache.cost(&index).unwrap_or(self.typical_cost);
+            planned = planned.saturating_add(cost);
+            if position >= visible.len() && planned > PAGE_CACHE_BUDGET {
+                break;
+            }
             let known = self.cache.get(&index).is_some()
                 || self.pending.contains(&index)
                 || self.failed.contains_key(&index);
@@ -230,6 +244,10 @@ impl Pages {
                 ReaderCommand::Page(PageLoaded { index, outcome })
             });
         }
+        // Looked up last, the pages on screen are the last to be evicted.
+        for index in &visible {
+            self.cache.get(index);
+        }
     }
 
     pub(super) fn finish_load(&mut self, loaded: PageLoaded) {
@@ -240,6 +258,7 @@ impl Pages {
                 let size = Size::new(image.width as f32, image.height as f32);
                 match texture_from(image) {
                     Ok((texture, cost)) => {
+                        self.typical_cost = self.typical_cost.max(cost);
                         self.session.set_page_size(index, size);
                         self.cache.insert(index, texture, cost);
                     }

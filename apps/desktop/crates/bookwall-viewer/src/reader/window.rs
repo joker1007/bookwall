@@ -566,7 +566,7 @@ impl Component for ReaderWindow {
             }
             ReaderCommand::Thumbnail(loaded) => {
                 if let Some(thumbnails) = &self.thumbnails {
-                    thumbnails.borrow_mut().finish(loaded);
+                    thumbnails.borrow_mut().finish(loaded, &sender);
                 }
             }
         }

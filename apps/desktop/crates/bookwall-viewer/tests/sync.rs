@@ -229,9 +229,9 @@ fn a_book_is_added_to_favorites_and_to_a_collection() {
         let (cwd, server) = (TempDir::new().expect("tempdir"), library_server());
         app.launch(cwd.path(), &[]);
         let library = browse(app, &server);
-        let comic = library.entry("Comic");
+        let comic = library.book_id("Comic");
 
-        library.send(LibraryInput::AddFavorite(comic));
+        library.send(LibraryInput::AddFavorite(comic.clone()));
         let notices = library.await_notices(1);
         assert!(
             notices[0].contains("お気に入りに追加しました"),
@@ -242,11 +242,11 @@ fn a_book_is_added_to_favorites_and_to_a_collection() {
             [json!({"book_ids": [1]})]
         );
 
-        library.send(LibraryInput::PickCollection(comic));
+        library.send(LibraryInput::PickCollection(comic.clone()));
         assert_eq!(library.await_collections(), ["Read later"]);
         robot::await_released(&library.close_dialog());
 
-        library.send(LibraryInput::PickCollection(comic));
+        library.send(LibraryInput::PickCollection(comic.clone()));
         assert_eq!(library.await_collections(), ["Read later"]);
         library.send(LibraryInput::AddToCollection(0));
         let notices = library.await_notices(2);

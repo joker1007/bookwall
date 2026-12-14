@@ -81,6 +81,16 @@ impl<K: Hash + Eq + Clone, V> PageCache<K, V> {
         self.entries.get(key).map(|entry| &entry.value)
     }
 
+    /// What the value of `key` was said to cost, if it is kept.
+    #[must_use]
+    pub fn cost<Q>(&self, key: &Q) -> Option<usize>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.entries.get(key).map(|entry| entry.cost)
+    }
+
     #[must_use]
     pub fn contains<Q>(&self, key: &Q) -> bool
     where

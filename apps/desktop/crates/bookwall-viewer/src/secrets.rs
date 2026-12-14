@@ -103,7 +103,9 @@ mod keyring {
                     })
                     .map_err(SecretError::new)
             });
-            worker.join().expect("the keyring thread does not panic")
+            worker
+                .join()
+                .unwrap_or_else(|_| Err(SecretError::new("the keyring thread panicked")))
         })
     }
 }

@@ -11,6 +11,7 @@ use bookwall_core::config::ConfigFile;
 use bookwall_core::disk_cache::DiskCache;
 use bookwall_core::epub::{EpubCommand, EpubSettings};
 use bookwall_core::local::LocalKind;
+use bookwall_core::opds::Entry;
 use bookwall_core::reader::{BookSettings, ReaderSession, Shown};
 use bookwall_core::server::{MemorySecrets, SecretStore, Server, ServerId};
 use bookwall_core::store::Store;
@@ -18,7 +19,7 @@ use bookwall_viewer::app::{App, Presentation};
 use bookwall_viewer::cli::Cli;
 use bookwall_viewer::input_settings::InputSettings;
 use bookwall_viewer::library::{
-    Connection, FeedState, Layout, LibraryInput, LibraryWindow, PickerState, ServerForm,
+    Connection, Editor, FeedState, Layout, LibraryInput, LibraryWindow, PickerState, ServerForm,
 };
 use bookwall_viewer::reader::{BookOrigin, ReaderInput, ReaderWindow, SettingChange};
 use clap::Parser;
@@ -620,6 +621,11 @@ impl LibraryRobot<'_> {
         self.send(LibraryInput::SubmitServer(form))
     }
 
+    pub fn editor_dialog(&self) -> u64 {
+        let dialog = self.inspect(|library| library.editor().map(Editor::dialog));
+        dialog.expect("the server editor is open")
+    }
+
     pub fn assert_editor_open(&self, open: bool) -> &Self {
         let actual = self.inspect(|library| library.editor().is_some());
         assert_eq!(actual, open, "whether the server editor is open");
@@ -920,6 +926,20 @@ impl LibraryRobot<'_> {
             let entries = page.entries();
             let found = entries.iter().find(|(_, entry)| entry.title() == title);
             found.unwrap_or_else(|| panic!("no entry called {title}")).0
+        })
+    }
+
+    pub fn book_id(&self, title: &str) -> String {
+        let entry = self.entry(title);
+        self.inspect(|library| {
+            let page = library
+                .browsing()
+                .and_then(|browsing| browsing.pages().last());
+            let feed = page.and_then(|page| page.feed()).expect("a feed is loaded");
+            match &feed.entries[entry] {
+                Entry::Book(book) => book.id.clone(),
+                Entry::Navigation(_) => panic!("{title} is not a book"),
+            }
         })
     }
 
