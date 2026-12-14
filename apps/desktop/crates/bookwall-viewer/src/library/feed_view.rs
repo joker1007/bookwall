@@ -268,11 +268,13 @@ impl FeedView {
             )
             .build();
         facet_rows.connect_row_activated({
-            let (sender, popover) = (sender.clone(), facet_popover.clone());
+            let (sender, popover) = (sender.clone(), facet_popover.downgrade());
             move |_, row| {
                 // Rows carry the facet's position in the feed as their name.
                 if let Ok(facet) = row.widget_name().parse::<usize>() {
-                    popover.popdown();
+                    if let Some(popover) = popover.upgrade() {
+                        popover.popdown();
+                    }
                     sender.input(LibraryInput::OpenFacet(facet));
                 }
             }
@@ -669,10 +671,13 @@ fn cell_factory(
                 .button(gtk::gdk::BUTTON_SECONDARY)
                 .build();
             menu.connect_pressed({
-                let (item, root, sender) = (item.downgrade(), cell.root.clone(), sender.clone());
+                let (item, root, sender) =
+                    (item.downgrade(), cell.root.downgrade(), sender.clone());
                 move |gesture, _, x, y| {
                     let card = item.upgrade().and_then(|item| item.item());
-                    let Some(card) = card.and_downcast::<glib::BoxedAnyObject>() else {
+                    let (Some(card), Some(root)) =
+                        (card.and_downcast::<glib::BoxedAnyObject>(), root.upgrade())
+                    else {
                         return;
                     };
                     let card = card.borrow::<Rc<Card>>();
@@ -754,9 +759,11 @@ fn show_book_menu(
             &gtk::Label::builder().label(label).xalign(0.0).build(),
         ));
         item.connect_clicked({
-            let (popover, sender, entry) = (popover.clone(), sender.clone(), card.entry);
+            let (popover, sender, entry) = (popover.downgrade(), sender.clone(), card.entry);
             move |_| {
-                popover.popdown();
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
                 sender.input(input(entry));
             }
         });

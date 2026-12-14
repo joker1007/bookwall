@@ -313,7 +313,6 @@ impl App {
                 secrets: Arc::clone(&self.inner.secrets),
                 cache: Arc::clone(&self.inner.cache),
                 sync_activity: Arc::clone(&self.inner.sync_activity),
-                presentation: self.inner.presentation,
             };
             let inner = Rc::downgrade(&self.inner);
             let controller =

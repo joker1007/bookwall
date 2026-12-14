@@ -244,6 +244,10 @@ fn a_book_is_added_to_favorites_and_to_a_collection() {
 
         library.send(LibraryInput::PickCollection(comic));
         assert_eq!(library.await_collections(), ["Read later"]);
+        robot::await_released(&library.close_dialog());
+
+        library.send(LibraryInput::PickCollection(comic));
+        assert_eq!(library.await_collections(), ["Read later"]);
         library.send(LibraryInput::AddToCollection(0));
         let notices = library.await_notices(2);
         assert!(

@@ -19,7 +19,6 @@ use relm4::adw::prelude::*;
 use relm4::gtk::gio;
 use relm4::{Component, ComponentParts, ComponentSender, adw, gtk};
 
-use crate::app::Presentation;
 use crate::reader::texture::texture_from;
 use crate::reader::{RemoteBook, RemoteOpen};
 
@@ -40,14 +39,11 @@ pub struct LibraryInit {
     pub cache: Arc<DiskCache>,
     /// The progress readers are sending to servers.
     pub sync_activity: Arc<SyncActivity>,
-    pub presentation: Presentation,
 }
 
 impl fmt::Debug for LibraryInit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LibraryInit")
-            .field("presentation", &self.presentation)
-            .finish_non_exhaustive()
+        f.debug_struct("LibraryInit").finish_non_exhaustive()
     }
 }
 
@@ -199,7 +195,6 @@ impl Editor {
 pub struct LibraryWindow {
     store: Rc<Store>,
     secrets: Arc<dyn SecretStore>,
-    presentation: Presentation,
     servers: Vec<Server>,
     editor: Option<Editor>,
     probes: u64,
@@ -555,7 +550,6 @@ impl Component for LibraryWindow {
         let mut model = Self {
             store: init.store,
             secrets: init.secrets,
-            presentation: init.presentation,
             servers: Vec::new(),
             editor: None,
             probes: 0,
@@ -1004,7 +998,7 @@ impl LibraryWindow {
 
         match (&self.editor, &widgets.dialog) {
             (Some(editor), Some(dialog)) => dialog.sync(editor),
-            (Some(editor), None) if self.presentation == Presentation::Visible => {
+            (Some(editor), None) => {
                 let editing = editor.editing.and_then(|id| {
                     let server = self.servers.iter().find(|server| server.id == id);
                     server.map(|server| ServerForm {
@@ -1029,7 +1023,7 @@ impl LibraryWindow {
 
         match (&self.picker, &mut widgets.picker) {
             (Some(picker), Some(dialog)) => dialog.sync(picker),
-            (Some(picker), None) if self.presentation == Presentation::Visible => {
+            (Some(picker), None) => {
                 let dialog = CollectionDialog::present(&widgets.window, picker, sender);
                 widgets.picker = Some(dialog);
             }
