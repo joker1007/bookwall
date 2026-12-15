@@ -97,6 +97,9 @@ jobs:
   desktop:
     name: Desktop (fmt / clippy / test)
     runs-on: ubuntu-latest
+    env:
+      # Debug info makes up most of target/; panics still tell their file:line.
+      CARGO_PROFILE_DEV_DEBUG: 0
     defaults:
       run:
         working-directory: apps/desktop
@@ -110,14 +113,11 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
 
-      - uses: actions/cache@v6
+      # Keeps only the dependencies in use, so the cache does not grow with every
+      # Cargo.lock change.
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            apps/desktop/target
-          key: desktop-cargo-${{ hashFiles('apps/desktop/Cargo.lock') }}
-          restore-keys: desktop-cargo-
+          workspaces: apps/desktop
 
       - name: rustfmt
         run: cargo fmt --check
