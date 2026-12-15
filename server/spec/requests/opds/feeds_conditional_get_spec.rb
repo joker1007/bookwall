@@ -3,7 +3,12 @@
 require "rails_helper"
 
 RSpec.describe "Opds::Feeds conditional GET via ETag", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
   include_context "opds feed request"
+
+  # The feed's <updated> is the current second and nothing is cached here, so a
+  # tick between two requests would change the ETag.
+  around { |example| freeze_time { example.run } }
 
   it "sends a weak ETag on a navigation feed" do
     get "/opds", headers: {"Authorization" => auth_header}
