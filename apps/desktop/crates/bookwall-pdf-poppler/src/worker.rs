@@ -4,7 +4,7 @@
 //! one lives on a dedicated thread that renders one page at a time.
 
 use std::path::Path;
-use std::sync::{Once, RwLock, mpsc};
+use std::sync::{Mutex, Once, PoisonError, RwLock, mpsc};
 use std::thread;
 
 use bookwall_core::page::{PageArea, PageImage, PagePoint, PixelFormat, TextSelection};
@@ -34,6 +34,22 @@ fn stop_poppler_on_exit() {
     REGISTER.call_once(|| unsafe {
         atexit(stop_poppler);
     });
+}
+
+/// Runs `draw`, which must draw a page or lay out its text, alone until the first one is done.
+///
+/// The first one sets up color profiles that Poppler shares between all
+/// documents, without a lock: two at once free the same profile twice.
+fn draw_after_setup<T>(draw: impl FnOnce() -> T) -> T {
+    static SET_UP: Mutex<bool> = Mutex::new(false);
+    let mut set_up = SET_UP.lock().unwrap_or_else(PoisonError::into_inner);
+    if *set_up {
+        drop(set_up);
+        return draw();
+    }
+    let drawn = draw();
+    *set_up = true;
+    drawn
 }
 
 enum Request {
@@ -178,7 +194,7 @@ fn select(
     between.set_x2(f64::from(to.x) * width);
     between.set_y2(f64::from(to.y) * height);
     let style = poppler::SelectionStyle::Glyph;
-    let text = page.selected_text(style, &mut between)?;
+    let text = draw_after_setup(|| page.selected_text(style, &mut between))?;
     if text.is_empty() {
         return None;
     }
@@ -240,7 +256,7 @@ fn render(
         context.set_source_rgb(1.0, 1.0, 1.0);
         context.paint().map_err(cairo_failed)?;
         context.scale(scale, scale);
-        page.render(&context);
+        draw_after_setup(|| page.render(&context));
         context.status().map_err(cairo_failed)?;
     }
     surface.flush();
