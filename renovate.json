@@ -37,7 +37,7 @@
       "matchPackageNames": [
         "!com.android.tools.build:gradle",
         "!com.android.application",
-        "!org.jetbrains.kotlin.plugin.compose"
+        "!org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin"
       ],
       "matchUpdateTypes": [
         "minor"
