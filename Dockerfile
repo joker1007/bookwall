@@ -21,8 +21,6 @@
 # self-hosted soup so the container can sit alongside other services
 # without a port-mapping dance.
 
-ARG RUBY_VERSION=4.0.3
-
 # -------- Stage 1: build the React client --------
 FROM node:26-slim AS client_build
 WORKDIR /client
@@ -38,7 +36,7 @@ COPY client/ ./
 RUN pnpm build
 
 # -------- Stage 2: prepare Rails server --------
-FROM docker.io/library/ruby:${RUBY_VERSION}-slim AS server_base
+FROM docker.io/library/ruby:4.0.10-slim AS server_base
 WORKDIR /rails
 
 RUN apt-get update -qq && \
