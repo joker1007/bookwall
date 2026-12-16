@@ -33,10 +33,11 @@
       "groupSlug": "all-patch"
     },
     {
-      "description": "Collect minor updates across every manager into a single PR, separate from the patch group. AGP stays out because it is merged by hand.",
+      "description": "Collect minor updates across every manager into a single PR, separate from the patch group. AGP stays out because it is merged by hand. Kotlin gets its own PR because Hilt is slow to support new Kotlin minors, and the failing build would hold back the whole group.",
       "matchPackageNames": [
         "!com.android.tools.build:gradle",
-        "!com.android.application"
+        "!com.android.application",
+        "!org.jetbrains.kotlin.plugin.compose"
       ],
       "matchUpdateTypes": [
         "minor"
