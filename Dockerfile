@@ -43,7 +43,7 @@ WORKDIR /rails
 
 RUN apt-get update -qq && \
   apt-get install --no-install-recommends -y \
-  curl libjemalloc2 libvips sqlite3 poppler-utils && \
+  curl libjemalloc2 libvips sqlite3 poppler-utils poppler-data && \
   ln -s /usr/lib/$(uname -m)-linux-gnu/libjemalloc.so.2 /usr/local/lib/libjemalloc.so && \
   rm -rf /var/lib/apt/lists /var/cache/apt/archives
 

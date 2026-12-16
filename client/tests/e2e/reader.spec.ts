@@ -7,6 +7,12 @@ const FIXTURES_PATH = fileURLToPath(
   new URL("../../../server/spec/fixtures/files", import.meta.url),
 );
 
+// One page with "日本" drawn as solid boxes, in an embedded Adobe-Japan1 font
+// that has no ToUnicode map.
+const CJK_PDF_PATH = fileURLToPath(
+  new URL("./fixtures/cjk_pdf", import.meta.url),
+);
+
 test.describe("image reader progress restore", () => {
   test("opens a CBZ at the saved page without flashing page 1", async ({
     page,
@@ -159,9 +165,12 @@ test.describe("image reader progress restore", () => {
 });
 
 test.describe("PDF reader", () => {
-  async function openPdf(page: import("@playwright/test").Page) {
+  async function openPdf(
+    page: import("@playwright/test").Page,
+    path = FIXTURES_PATH,
+  ) {
     const libRes = await page.request.post("/api/libraries", {
-      data: { name: "PDF Fixtures", path: FIXTURES_PATH },
+      data: { name: "PDF Fixtures", path },
     });
     expect(libRes.ok()).toBeTruthy();
     const lib = (await libRes.json()) as { id: number };
@@ -207,6 +216,33 @@ test.describe("PDF reader", () => {
       () => window.getSelection()?.toString() ?? "",
     );
     expect(selected.trim().length).toBeGreaterThan(0);
+  });
+
+  test("draws Japanese text whose font has no ToUnicode map", async ({
+    page,
+    signup,
+  }) => {
+    await signup();
+    const bookId = await openPdf(page, CJK_PDF_PATH);
+
+    await page.goto(`/ui/books/${bookId}/read`);
+
+    await expect(page.locator(".textLayer")).toContainText("日本");
+    const darkPixels = await page
+      .locator(".pdf-page canvas")
+      .first()
+      .evaluate((el) => {
+        const canvas = el as HTMLCanvasElement;
+        const { data } = canvas
+          .getContext("2d")!
+          .getImageData(0, 0, canvas.width, canvas.height);
+        let count = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] < 64 && data[i + 3] > 0) count++;
+        }
+        return count;
+      });
+    expect(darkPixels).toBeGreaterThan(0);
   });
 
   test("opens a PDF at the saved page", async ({ page, signup }) => {

@@ -46,6 +46,7 @@ import {
 } from "@/hooks/useUserPreferences";
 import { cn } from "@/lib/utils";
 import {
+  cMapUrl,
   computePdfScale,
   loadPdfjs,
   resolveOutline,
@@ -211,6 +212,7 @@ export function PdfReaderView({ book }: PdfReaderViewProps) {
           withCredentials: true,
           disableAutoFetch: true,
           rangeChunkSize: 65536,
+          cMapUrl: cMapUrl(pdfjsMod),
         });
         const openedDoc = await task.promise;
         // The cleanup below already destroyed the loading task, which tears
