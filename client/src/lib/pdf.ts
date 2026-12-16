@@ -19,6 +19,12 @@ export function loadPdfjs(): Promise<PdfjsModule> {
   return pdfjsPromise;
 }
 
+// Emitted by the pdfjs-cmaps plugin in vite.config.ts. Without CMaps, pdfjs
+// drops all text in CJK fonts that have no ToUnicode map.
+export function cMapUrl(pdfjs: PdfjsModule): string {
+  return `${import.meta.env.BASE_URL}assets/pdfjs-${pdfjs.version}/cmaps/`;
+}
+
 // Caller must halve the width when laying out a spread.
 export function computePdfScale(
   mode: ReaderScale,
