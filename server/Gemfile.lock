@@ -120,7 +120,7 @@ GEM
     bcrypt (3.1.22)
     bcrypt_pbkdf (1.1.2)
     bigdecimal (4.1.3)
-    bootsnap (1.26.2)
+    bootsnap (1.27.0)
       msgpack (~> 1.5)
     brakeman (8.1.1)
       racc
@@ -188,13 +188,14 @@ GEM
     fugit (1.14.0)
       et-orbi (~> 1.4)
       raabro (~> 1.4)
-    geom2d (0.4.1)
+    geom2d (0.5.0)
     globalid (1.4.0)
       activesupport (>= 6.1)
-    hexapdf (1.11.2)
+    hexapdf (1.13.0)
       cmdparse (~> 3.0, >= 3.0.3)
       geom2d (~> 0.4, >= 0.4.1)
       openssl (>= 2.2.1)
+      stringio (>= 3.0.8)
       strscan (>= 3.1.2)
     i18n (1.15.2)
       concurrent-ruby (~> 1.0)
@@ -264,7 +265,7 @@ GEM
       racc (~> 1.4)
     nokogiri (1.19.7-x86_64-linux-musl)
       racc (~> 1.4)
-    openssl (4.0.2)
+    openssl (4.1.0)
     ostruct (0.6.3)
     pagy (43.8.9)
       json
@@ -454,7 +455,8 @@ GEM
       net-ssh (>= 2.8.0)
       ostruct
     string-format (0.2.0)
-    strscan (3.1.8)
+    stringio (3.2.2)
+    strscan (3.2.0)
     thor (1.5.0)
     thruster (0.1.29)
     thruster (0.1.29-aarch64-linux)
@@ -476,7 +478,7 @@ GEM
     websocket-extensions (0.3.0)
     yaml (0.4.0)
     zeitwerk (2.8.3)
-    zip_kit (6.4.3)
+    zip_kit (6.5.0)
     zstd-ruby (2.0.10)
 
 PLATFORMS
@@ -555,7 +557,7 @@ CHECKSUMS
   bcrypt (3.1.22) sha256=1f0072e88c2d705d94aff7f2c5cb02eb3f1ec4b8368671e19112527489f29032
   bcrypt_pbkdf (1.1.2) sha256=c2414c23ce66869b3eb9f643d6a3374d8322dfb5078125c82792304c10b94cf6
   bigdecimal (4.1.3) sha256=61ebe1e5e559bdc3cc6f2c0ee7f427321fc838f59611c294356eb04d6e21cf66
-  bootsnap (1.26.2) sha256=f0d749dcda6bf5e3d324bc7e126009b2127d2b83db74273d8ded3b4c8e322bb7
+  bootsnap (1.27.0) sha256=f36ce46cec20832af8b3896da403e26d5784dd744bc9491a94f9e32f3920405e
   brakeman (8.1.1) sha256=a038d25ef911be910171222d2355e11ff5b5048cc4e2f08e7a4c11eccd4f418a
   brotli (0.9.3) sha256=645eb1ebb7b3776ed4f794f636cc21ab0a0923f6f8e87eff2b111e70bbe02607
   builder (3.3.0) sha256=497918d2f9dca528fdca4b88d84e4ef4387256d984b8154e9d5d3fe5a9c8835f
@@ -591,10 +593,10 @@ CHECKSUMS
   fiber-local (1.1.0) sha256=c885f94f210fb9b05737de65d511136ea602e00c5105953748aa0f8793489f06
   fiber-storage (1.0.1) sha256=f48e5b6d8b0be96dac486332b55cee82240057065dc761c1ea692b2e719240e1
   fugit (1.14.0) sha256=e311a9cc85a54bb67649df45060e721282a1e2c8ebad40e41874a3a7d576f37e
-  geom2d (0.4.1) sha256=ea0998ea90c4f2752e24fe13d85a4f89bee689d151316140ebcc6369bf634ed9
+  geom2d (0.5.0) sha256=8e96336f4fcddfe5d7858b225744f6198b271b87d5ad5063fe07d6c01efbfb98
   gepub (2.0.1)
   globalid (1.4.0) sha256=037f12fbf1d9d7a014d501c2d5c77356fd4ddd96d7a7991d6700bba96706f427
-  hexapdf (1.11.2) sha256=c69ea394cc1c4b291ee17cbf2707956ad975948db4f9cf7b9d9d3bfca87b5f1c
+  hexapdf (1.13.0) sha256=6bede163a035ffecab1718ceda4febb9a265b5246868230849dc849940410254
   i18n (1.15.2) sha256=00f9eb62412fe593b2a65a97daa75300d37abb8f7202ec748e94b6d46a9dd1b5
   image_processing (2.3.1) sha256=e945d18561dfef020ab4e8c1b672bd682642581313605db91332b95f2c7d5f74
   io-console (0.9.6) sha256=1df4aee1622ab6666cd0a5ae5ad9ccc77bddd32d6c3a325fa452011ef1e4b9c1
@@ -629,7 +631,7 @@ CHECKSUMS
   nokogiri (1.19.7-x86_64-darwin) sha256=508e81e8c5f84aaa240dce981bf1c43faae60808726f0ce7024ee92effc5cafe
   nokogiri (1.19.7-x86_64-linux-gnu) sha256=25865ccb462f714e712fdf8906fde07849cb6704a808e3d629d75baa5af5dd3b
   nokogiri (1.19.7-x86_64-linux-musl) sha256=464d1f3dfb0d53cf54c0c6a7e23e8e91cf68ec3cafc2b27dc4a7682f2d9bf546
-  openssl (4.0.2) sha256=1037ad2868ae58df9ad917891c0c0f9815a1172f6846d4bcdd508e4c2ee747c2
+  openssl (4.1.0) sha256=b5e2d34361ff57a5d8d66ca998da106c07810af57c95b840a470edd65bf2f207
   ostruct (0.6.3) sha256=95a2ed4a4bd1d190784e666b47b2d3f078e4a9efda2fccf18f84ddc6538ed912
   pagy (43.8.9) sha256=fe8545b54417d6e344b02bf1ef62cee7597987b551f724e547fa465a96394457
   parallel (2.3.0) sha256=f75a3e904101ce6a1ccb6b8dc800cbafd42166d83330192438dcf29395167a6f
@@ -703,7 +705,8 @@ CHECKSUMS
   sqlite3 (2.10.2-x86_64-linux-musl) sha256=b9f8fc62f3e0eb8966b41de251b492b4c8e9d1b23559beb6e150ad7f8d590941
   sshkit (1.25.1) sha256=be3f10b9d6eb0b44d5eaba3f7cbe41bc6bb894bce4339688ac20124391455b78
   string-format (0.2.0) sha256=bc981c14116b061f12134549f32fa2d61a17b5a35dd6fd36596c21722a789af6
-  strscan (3.1.8) sha256=aae2db611a225559f21ffbb71765c9a4e60fd262534a9ea84f4f11c7f32f679e
+  stringio (3.2.2) sha256=19ce388e43850eb4b346472acaa6c273913329216e3f2c971cb832a618aef9e8
+  strscan (3.2.0) sha256=602853681e6952472a74f79f3d50cdaac7dc23bdf658587d9505b8130af2f114
   thor (1.5.0) sha256=e3a9e55fe857e44859ce104a84675ab6e8cd59c650a49106a05f55f136425e73
   thruster (0.1.29) sha256=807330f97566180e1d27ac94d500a237d6c257eee1bd38108c953e9d0b0b09c5
   thruster (0.1.29-aarch64-linux) sha256=94823188a75b06219fdc0fced29abe78495c708f44849533a8f137c413c512e2
@@ -721,7 +724,7 @@ CHECKSUMS
   websocket-extensions (0.3.0) sha256=1492aabd79218294b564e67e9ee6a90abdac1a2981d35a49848bbc39754f0752
   yaml (0.4.0) sha256=240e69d1e6ce3584d6085978719a0faa6218ae426e034d8f9b02fb54d3471942
   zeitwerk (2.8.3) sha256=2c85125a8467ce069e20123d1e709a08955c9d29c118c25b46b7b7fafdbb92e5
-  zip_kit (6.4.3) sha256=f7beaa940f79244c06c2e569b90e7147e000e59a808a891769aec51aa89cde24
+  zip_kit (6.5.0) sha256=8c09a40decc27c2ff42cf06bbc40ada754274c0811c1c0d9c3a638409ed13a3d
   zstd-ruby (2.0.10) sha256=b5f9410ccfad78ae25c3a5d7dfe16234d2bde8841fc79d8166773fd0a4028f9d
 
 BUNDLED WITH
