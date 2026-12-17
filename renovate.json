@@ -24,7 +24,7 @@
       "description": "Collect patch updates across every manager into a single PR. AGP stays out because it is merged by hand.",
       "matchPackageNames": [
         "!com.android.tools.build:gradle",
-        "!com.android.application"
+        "!com.android.application:com.android.application.gradle.plugin"
       ],
       "matchUpdateTypes": [
         "patch"
@@ -36,7 +36,7 @@
       "description": "Collect minor updates across every manager into a single PR, separate from the patch group. AGP stays out because it is merged by hand. Kotlin gets its own PR because Hilt is slow to support new Kotlin minors, and the failing build would hold back the whole group.",
       "matchPackageNames": [
         "!com.android.tools.build:gradle",
-        "!com.android.application",
+        "!com.android.application:com.android.application.gradle.plugin",
         "!org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin"
       ],
       "matchUpdateTypes": [
@@ -56,7 +56,7 @@
       "description": "Android Studio caps the AGP version it can open a project with, so an AGP bump has to land together with an IDE upgrade. Renovate still opens the PR; a human merges it once Studio is ready.",
       "matchPackageNames": [
         "com.android.tools.build:gradle",
-        "com.android.application"
+        "com.android.application:com.android.application.gradle.plugin"
       ],
       "automerge": false
     },
