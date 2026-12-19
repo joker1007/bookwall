@@ -143,8 +143,8 @@ GEM
       json
     crass (1.0.8)
     date (3.6.0)
-    debug (1.12.0)
-      irb (~> 1.10)
+    debug (1.13.0)
+      irb (~> 1.17)
       reline (>= 0.3.8)
     diff-lcs (1.6.2)
     drb (2.2.3)
@@ -570,7 +570,7 @@ CHECKSUMS
   console (1.38.0) sha256=35b82f59130e95e9be6b832d9e539c8b3988fc192e4a8e9a86ab4922f44ad5de
   crass (1.0.8) sha256=7a0145c7a2c59f8e7923b3a69ce819c444823a00a5127d805298fea13be24efe
   date (3.6.0) sha256=18ac945c4e24ebd93534f8eab8c2fd8c5604b3e977105b3798d62a1e8d27b580
-  debug (1.12.0) sha256=5d59f4a5469958b112acf597219fad6ea9cf9283ed478723bd481369c8ee90ca
+  debug (1.13.0) sha256=98b684cc1fd2c85e7f3dbd24e298f9b293a0290a7c912c93ec2af7e6ce592e82
   diff-lcs (1.6.2) sha256=9ae0d2cba7d4df3075fe8cd8602a8604993efc0dfa934cff568969efb1909962
   drb (2.2.3) sha256=0b00d6fdb50995fe4a45dea13663493c841112e4068656854646f418fda13373
   ed25519 (1.4.0) sha256=16e97f5198689a154247169f3453ef4cfd3f7a47481fde0ae33206cdfdcac506
