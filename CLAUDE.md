@@ -2,6 +2,10 @@
 
 電子書籍管理のためのServer及びReaderアプリケーションのプロジェクト。
 
+## GitHub
+
+- リポジトリはマージ後のブランチ自動削除 (delete_branch_on_merge) が有効。PR をマージするとリモートのブランチは消えるので、`git push origin --delete` は不要。ローカルのブランチだけ削除する
+
 ## Server
 
 ### 実装言語
