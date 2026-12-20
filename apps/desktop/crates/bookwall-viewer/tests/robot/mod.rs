@@ -803,6 +803,69 @@ impl LibraryRobot<'_> {
         self
     }
 
+    /// The grid of the feed on screen.
+    fn grid(&self) -> gtk::GridView {
+        self.app
+            .app
+            .with_library(|library| {
+                let root = library.widget().clone().upcast::<gtk::Widget>();
+                let navigation = find_widget::<adw::NavigationView>(&root)
+                    .expect("the library has a navigation view");
+                let page = navigation.visible_page().expect("a feed is shown");
+                find_widget::<gtk::GridView>(page.upcast_ref()).expect("the feed has a grid")
+            })
+            .expect("the library window is still open")
+    }
+
+    /// The position in the grid on screen of the entry called `title`.
+    fn grid_position(&self, title: &str) -> u32 {
+        let titles = self.matching_titles();
+        let position = titles.iter().position(|shown| shown == title);
+        let position = position.unwrap_or_else(|| panic!("no entry called {title} in {titles:?}"));
+        u32::try_from(position).expect("a grid position")
+    }
+
+    /// Selects the entries called `titles` in the grid on screen, and only them.
+    pub fn select(&self, titles: &[&str]) -> &Self {
+        let positions: Vec<u32> = titles
+            .iter()
+            .map(|title| self.grid_position(title))
+            .collect();
+        let selection = self
+            .grid()
+            .model()
+            .and_downcast::<gtk::MultiSelection>()
+            .expect("the grid selects many entries");
+        selection.unselect_all();
+        for position in positions {
+            selection.select_item(position, false);
+        }
+        settle();
+        self
+    }
+
+    /// The titles of the entries selected in the feed on top.
+    pub fn selected_titles(&self) -> Vec<String> {
+        self.inspect(|library| {
+            let browsing = library.browsing().expect("a catalog is open");
+            let page = browsing.pages().last().expect("a feed is open");
+            let feed = page.feed().expect("a feed is loaded");
+            let selected = page.selected().iter();
+            selected
+                .map(|&entry| feed.entries[entry].title().to_owned())
+                .collect()
+        })
+    }
+
+    /// Activates the entry called `title` in the grid on screen, as a double
+    /// click or Enter does.
+    pub fn activate(&self, title: &str) -> &Self {
+        let position = self.grid_position(title);
+        self.grid().emit_by_name::<()>("activate", &[&position]);
+        settle();
+        self
+    }
+
     /// How many cells the grid of the feed on screen shows.
     pub fn shown_entry_count(&self) -> usize {
         self.app

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bookwall_core::cache::PageCache;
 use bookwall_core::catalog::{Catalog, EntryFilter, SortOrder, arrange, searchable_text};
 use bookwall_core::disk_cache::DiskCache;
-use bookwall_core::opds::{Entry, Feed};
+use bookwall_core::opds::{Book, Entry, Feed};
 use bookwall_core::page::PageImage;
 use bookwall_core::remote::Remote;
 use bookwall_core::server::{SecretStore, Server};
@@ -69,6 +69,8 @@ pub struct FeedPage {
     pub(super) filter: String,
     /// Counts the changes to what the page shows.
     pub(super) revision: u64,
+    /// The positions in the feed of the entries selected.
+    pub(super) selected: Vec<usize>,
 }
 
 impl FeedPage {
@@ -100,6 +102,29 @@ impl FeedPage {
     #[must_use]
     pub fn filter(&self) -> &str {
         &self.filter
+    }
+
+    /// The positions in the feed of the entries selected.
+    #[must_use]
+    pub fn selected(&self) -> &[usize] {
+        &self.selected
+    }
+
+    /// The books selected that a Bookwall server can act on, known to it by
+    /// the numbers in their ids.
+    #[must_use]
+    pub fn selected_books(&self) -> Vec<&Book> {
+        let Some(feed) = self.feed() else {
+            return Vec::new();
+        };
+        let books = self
+            .selected
+            .iter()
+            .filter_map(|&entry| match feed.entries.get(entry)? {
+                Entry::Book(book) => book.numeric_id().is_some().then_some(book),
+                Entry::Navigation(_) => None,
+            });
+        books.collect()
     }
 
     /// The entries [`Self::entries`] gives that the filter lets through. Each
@@ -143,6 +168,7 @@ impl FeedPage {
 
     pub(super) fn set_state(&mut self, state: FeedState) {
         self.state = state;
+        self.selected.clear();
         self.revision += 1;
     }
 }
@@ -260,19 +286,20 @@ pub enum PickerState {
     Failed(String),
 }
 
-/// Choosing the collection a book is added to.
+/// Choosing the collection books are added to.
 #[derive(Debug)]
 pub struct CollectionPicker {
     /// Tells this picker's dialog from those closed before.
     pub(super) dialog: u64,
-    /// The number in the book's id.
-    pub(super) book: i64,
+    /// The numbers in the books' ids.
+    pub(super) books: Vec<i64>,
+    /// Names the books, as notices do.
     pub(super) title: String,
     pub(super) state: PickerState,
 }
 
 impl CollectionPicker {
-    /// The title of the book being added.
+    /// Names the books being added: the title of one, the count of more.
     #[must_use]
     pub fn title(&self) -> &str {
         &self.title

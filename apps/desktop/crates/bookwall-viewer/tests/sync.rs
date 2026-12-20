@@ -4,10 +4,11 @@
 mod fixtures;
 mod robot;
 
+use bookwall_core::catalog::SortOrder;
 use bookwall_core::epub::{EpubCommand, EpubEvent};
 use bookwall_core::reader::ReaderAction;
 use bookwall_test_support::{Response, TestServer};
-use bookwall_viewer::library::{LibraryInput, ServerForm};
+use bookwall_viewer::library::{Books, LibraryInput, ServerForm};
 use bookwall_viewer::reader::ReaderInput;
 use robot::{AppRobot, LibraryRobot, ReaderRobot};
 use serde_json::{Value, json};
@@ -241,6 +242,19 @@ fn going_on_past_the_end_opens_the_next_book_of_the_feed() {
 }
 
 #[test]
+fn a_click_selects_and_activating_an_entry_opens_it() {
+    AppRobot::run(|app| {
+        let (cwd, server) = (TempDir::new().expect("tempdir"), library_server());
+        app.launch(cwd.path(), &[]);
+        let library = browse(app, &server);
+        library.select(&["Comic"]);
+        app.assert_reader_count(0);
+        library.activate("Comic");
+        app.await_reading("Comic");
+    });
+}
+
+#[test]
 fn going_on_past_the_end_opens_the_next_volume_of_the_series() {
     AppRobot::run(|app| {
         let (cwd, server) = (TempDir::new().expect("tempdir"), series_server());
@@ -291,35 +305,40 @@ fn a_book_is_added_to_favorites_and_to_a_collection() {
         let (cwd, server) = (TempDir::new().expect("tempdir"), library_server());
         app.launch(cwd.path(), &[]);
         let library = browse(app, &server);
-        let comic = library.book_id("Comic");
-
-        library.send(LibraryInput::AddFavorite(comic.clone()));
+        library.select(&["Comic"]);
+        assert_eq!(library.selected_titles(), ["Comic"]);
+        library.send(LibraryInput::AddFavorites(Books::Selected));
         let notices = library.await_notices(1);
-        assert!(
-            notices[0].contains("お気に入りに追加しました"),
-            "{notices:?}"
-        );
+        assert_eq!(notices[0], "「Comic」をお気に入りに追加しました");
+
+        library.select(&["Comic", "Novel"]);
+        library.send(LibraryInput::AddFavorites(Books::Selected));
+        let notices = library.await_notices(2);
+        assert_eq!(notices[1], "2 冊をお気に入りに追加しました");
         assert_eq!(
             sent(&server, "POST", "/opds/favorites"),
-            [json!({"book_ids": [1]})]
+            [json!({"book_ids": [1]}), json!({"book_ids": [1, 2]})]
         );
 
-        library.send(LibraryInput::PickCollection(comic.clone()));
+        library.send(LibraryInput::PickCollection(Books::Selected));
         assert_eq!(library.await_collections(), ["Read later"]);
         robot::await_released(&library.close_dialog());
 
-        library.send(LibraryInput::PickCollection(comic.clone()));
+        library.send(LibraryInput::PickCollection(Books::Selected));
         assert_eq!(library.await_collections(), ["Read later"]);
         library.send(LibraryInput::AddToCollection(0));
-        let notices = library.await_notices(2);
-        assert!(
-            notices[1].contains("「Read later」に追加しました"),
-            "{notices:?}"
-        );
+        let notices = library.await_notices(3);
+        assert_eq!(notices[2], "2 冊を「Read later」に追加しました");
         assert_eq!(
             sent(&server, "POST", "/opds/collections/3/books"),
-            [json!({"book_ids": [1]})]
+            [json!({"book_ids": [1, 2]})]
         );
+
+        // Sorting the feed again keeps what is selected.
+        library.send(LibraryInput::SetSort(SortOrder::Title));
+        library.select(&["Novel"]);
+        library.send(LibraryInput::SetSort(SortOrder::Newest));
+        assert_eq!(library.selected_titles(), ["Novel"]);
     });
 }
 

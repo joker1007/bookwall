@@ -89,11 +89,16 @@ pub enum LibraryInput {
     /// Open the book that follows this one in the feed it was opened from,
     /// in place of its reader window.
     OpenAfter(RemoteBook),
-    /// Mark a book of the feed on top as a favorite, by its id.
-    AddFavorite(String),
-    /// Choose the collection a book of the feed on top is added to, by its id.
-    PickCollection(String),
-    /// Add the book being picked for to a collection, by its position in the list.
+    /// The entries of the feed with this id selected now, by their positions in the feed.
+    Select {
+        page: u64,
+        entries: Vec<usize>,
+    },
+    /// Mark books as favorites.
+    AddFavorites(Books),
+    /// Choose the collection books are added to.
+    PickCollection(Books),
+    /// Add the books being picked for to a collection, by its position in the list.
     AddToCollection(usize),
     /// The collection dialog with this id was closed.
     ClosePicker(u64),
@@ -105,6 +110,13 @@ pub enum LibraryInput {
     OpenSection(usize),
     /// A book of a server was read: fetch again the progress the open feeds show.
     RefreshProgress,
+}
+
+/// The books an action is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Books {
+    /// Those selected in the feed on top.
+    Selected,
 }
 
 /// What the library asks the application to do.
@@ -890,8 +902,14 @@ impl Component for LibraryWindow {
             LibraryInput::NeedCover(url) => self.covers.borrow_mut().want(&url),
             LibraryInput::CoverUnneeded(url) => self.covers.borrow_mut().forget(&url),
             LibraryInput::OpenAfter(book) => self.open_after(book, &sender),
-            LibraryInput::AddFavorite(book) => self.add_favorite(&book, &sender),
-            LibraryInput::PickCollection(book) => self.pick_collection(&book, &sender),
+            LibraryInput::Select { page, entries } => {
+                let pages = self.browsing.as_mut().map(|b| b.pages.iter_mut());
+                if let Some(page) = pages.into_iter().flatten().find(|known| known.id == page) {
+                    page.selected = entries;
+                }
+            }
+            LibraryInput::AddFavorites(books) => self.add_favorites(books, &sender),
+            LibraryInput::PickCollection(books) => self.pick_collection(books, &sender),
             LibraryInput::AddToCollection(collection) => {
                 self.add_to_collection(collection, &sender);
             }
@@ -1275,6 +1293,7 @@ impl LibraryWindow {
             sort: SortOrder::default(),
             filter: String::new(),
             revision: 0,
+            selected: Vec::new(),
         });
         self.load_top_feed(sender);
     }
@@ -1571,34 +1590,39 @@ impl LibraryWindow {
         }
     }
 
-    /// The book with the id `book` in the feed on top, with the number in
-    /// its id, the link of that feed that `link` picks, and the connection
-    /// to act through.
-    fn book_action(
+    /// The books `books` picks that a server can act on, the numbers in
+    /// their ids, how notices name them, the link of the feed on top that
+    /// `link` picks, and the connection to act through.
+    fn books_action(
         &self,
-        book: &str,
+        books: Books,
         link: impl FnOnce(&FeedLinks) -> Option<&str>,
-    ) -> Option<(i64, String, url::Url, Arc<Catalog>)> {
+    ) -> Option<(Vec<i64>, String, url::Url, Arc<Catalog>)> {
         let browsing = self.browsing.as_ref()?;
         let page = browsing.pages.last()?;
         let feed = page.feed()?;
-        let book = feed.entries.iter().find_map(|entry| match entry {
-            Entry::Book(found) if found.id == book => Some(found),
-            Entry::Book(_) | Entry::Navigation(_) => None,
-        })?;
+        let picked = match books {
+            Books::Selected => page.selected_books(),
+        };
+        let label = match picked.as_slice() {
+            [] => return None,
+            [book] => format!("「{}」", book.title),
+            many => format!("{} 冊", many.len()),
+        };
+        let ids = picked.iter().filter_map(|book| book.numeric_id()).collect();
         let url = page.url.join(link(&feed.links)?).ok()?;
         let catalog = browsing.catalog.clone()?;
-        Some((book.numeric_id()?, book.title.clone(), url, catalog))
+        Some((ids, label, url, catalog))
     }
 
-    fn add_favorite(&mut self, book: &str, sender: &ComponentSender<Self>) {
-        let action = self.book_action(book, |links| links.favorites.as_deref());
-        let Some((book, title, url, catalog)) = action else {
+    fn add_favorites(&mut self, books: Books, sender: &ComponentSender<Self>) {
+        let action = self.books_action(books, |links| links.favorites.as_deref());
+        let Some((books, label, url, catalog)) = action else {
             return;
         };
         sender.spawn_oneshot_command(move || {
-            LibraryCommand::Acted(match catalog.add_favorites(&url, &[book]) {
-                Ok(()) => format!("「{title}」をお気に入りに追加しました"),
+            LibraryCommand::Acted(match catalog.add_favorites(&url, &books) {
+                Ok(()) => format!("{label}をお気に入りに追加しました"),
                 Err(error) => {
                     let reason = describe_remote(&error);
                     format!("お気に入りに追加できませんでした: {reason}")
@@ -1607,15 +1631,15 @@ impl LibraryWindow {
         });
     }
 
-    fn pick_collection(&mut self, book: &str, sender: &ComponentSender<Self>) {
-        let action = self.book_action(book, |links| links.collections.as_deref());
-        let Some((book, title, url, catalog)) = action else {
+    fn pick_collection(&mut self, books: Books, sender: &ComponentSender<Self>) {
+        let action = self.books_action(books, |links| links.collections.as_deref());
+        let Some((books, title, url, catalog)) = action else {
             return;
         };
         self.dialogs += 1;
         self.picker = Some(CollectionPicker {
             dialog: self.dialogs,
-            book,
+            books,
             title,
             state: PickerState::Loading,
         });
@@ -1639,11 +1663,11 @@ impl LibraryWindow {
         else {
             return;
         };
-        let (book, title) = (picker.book, picker.title);
+        let (books, label) = (picker.books, picker.title);
         sender.spawn_oneshot_command(move || {
             let name = &collection.title;
-            LibraryCommand::Acted(match catalog.add_to_collection(&collection.url, &[book]) {
-                Ok(()) => format!("「{title}」を「{name}」に追加しました"),
+            LibraryCommand::Acted(match catalog.add_to_collection(&collection.url, &books) {
+                Ok(()) => format!("{label}を「{name}」に追加しました"),
                 Err(error) => {
                     let reason = describe_remote(&error);
                     format!("「{name}」に追加できませんでした: {reason}")

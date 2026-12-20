@@ -12,4 +12,4 @@ pub use catalog::{
     SectionKind,
 };
 pub use servers::{AuthChoice, Connection, ServerForm};
-pub use window::{Editor, LibraryInit, LibraryInput, LibraryOutput, LibraryWindow};
+pub use window::{Books, Editor, LibraryInit, LibraryInput, LibraryOutput, LibraryWindow};
