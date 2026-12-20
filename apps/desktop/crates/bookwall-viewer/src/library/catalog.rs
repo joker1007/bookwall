@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bookwall_core::cache::PageCache;
 use bookwall_core::catalog::{Catalog, EntryFilter, SortOrder, arrange, searchable_text};
 use bookwall_core::disk_cache::DiskCache;
-use bookwall_core::opds::{Book, Entry, Feed};
+use bookwall_core::opds::{Book, Entry, Feed, FeedLinks};
 use bookwall_core::page::PageImage;
 use bookwall_core::remote::Remote;
 use bookwall_core::server::{SecretStore, Server};
@@ -71,6 +71,20 @@ pub struct FeedPage {
     pub(super) revision: u64,
     /// The positions in the feed of the entries selected.
     pub(super) selected: Vec<usize>,
+    /// The book the page details, when it details one.
+    pub(super) detail: Option<Box<Detail>>,
+}
+
+/// A book a page details, with what it was listed with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detail {
+    pub book: Book,
+    /// The feed the book was listed in, which its links are relative to.
+    pub source: Url,
+    /// What that feed links to, such as where favorites are marked.
+    pub links: FeedLinks,
+    /// The feed of the book's series, which the page lists.
+    pub series: Option<Url>,
 }
 
 impl FeedPage {
@@ -108,6 +122,42 @@ impl FeedPage {
     #[must_use]
     pub fn selected(&self) -> &[usize] {
         &self.selected
+    }
+
+    #[must_use]
+    pub fn detail(&self) -> Option<&Detail> {
+        self.detail.as_deref()
+    }
+
+    /// The book whose details are shown, with the URL its links are relative
+    /// to: the book a page details, as its series lists it when it does, or
+    /// else the only entry selected, when it is a book.
+    #[must_use]
+    pub fn shown_book(&self) -> Option<(&Book, &Url)> {
+        let feed = self.feed();
+        if let Some(detail) = &self.detail {
+            let listed = feed.and_then(|feed| feed.books().find(|book| book.id == detail.book.id));
+            return Some(match listed {
+                Some(book) => (book, &self.url),
+                None => (&detail.book, &detail.source),
+            });
+        }
+        match (self.selected.as_slice(), feed) {
+            ([entry], Some(feed)) => match feed.entries.get(*entry)? {
+                Entry::Book(book) => Some((book, &self.url)),
+                Entry::Navigation(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// What the server lets be done with books listed on this page.
+    #[must_use]
+    pub fn links(&self) -> Option<&FeedLinks> {
+        match &self.detail {
+            Some(detail) => Some(&detail.links),
+            None => self.feed().map(|feed| &feed.links),
+        }
     }
 
     /// The books selected that a Bookwall server can act on, known to it by

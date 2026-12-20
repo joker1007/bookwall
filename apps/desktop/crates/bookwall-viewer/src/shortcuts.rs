@@ -21,6 +21,8 @@ const GROUPS: [(&str, &[(&str, &str)]); 3] = [
             ("win.add-server", "サーバーを追加"),
             ("win.show-sidebar", "サイドバーの表示を切り替える"),
             ("win.search", "絞り込み"),
+            ("win.show-details", "選択した本の詳細ページを開く"),
+            ("win.show-details-pane", "詳細パネルの表示を切り替える"),
         ],
     ),
     (

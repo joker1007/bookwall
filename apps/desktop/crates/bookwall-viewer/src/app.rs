@@ -38,7 +38,7 @@ const REMOTE_CACHE_DIR: &str = "remote";
 const SYNC_GRACE: Duration = Duration::from_secs(5);
 
 /// Keyboard shortcuts of the application and window actions.
-const DEFAULT_ACCELS: [(&str, &[&str]); 34] = [
+const DEFAULT_ACCELS: [(&str, &[&str]); 36] = [
     ("app.open-file", &["<Control>o"]),
     ("app.open-folder", &["<Control><Shift>o"]),
     ("app.quit", &["<Control>q"]),
@@ -47,6 +47,8 @@ const DEFAULT_ACCELS: [(&str, &[&str]); 34] = [
     ("win.add-server", &["<Control>n"]),
     ("win.show-sidebar", &["F9"]),
     ("win.search", &["<Control>f"]),
+    ("win.show-details", &["<Alt>Return"]),
+    ("win.show-details-pane", &["<Control>i"]),
     ("win.close-reader", &["q"]),
     ("win.toggle-fullscreen", &["F11", "f"]),
     ("win.toggle-menu", &["m"]),

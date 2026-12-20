@@ -532,6 +532,22 @@ pub struct LibraryRobot<'a> {
 }
 
 /// The first widget of type `W` in the tree under `widget`, `widget` included.
+fn find_named<W: IsA<gtk::Widget>>(widget: &gtk::Widget, name: &str) -> Option<W> {
+    if widget.widget_name() == name
+        && let Ok(found) = widget.clone().downcast::<W>()
+    {
+        return Some(found);
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        if let Some(found) = find_named(&current, name) {
+            return Some(found);
+        }
+        child = current.next_sibling();
+    }
+    None
+}
+
 fn find_widget<W: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<W> {
     if let Some(found) = widget.downcast_ref::<W>() {
         return Some(found.clone());
@@ -842,6 +858,56 @@ impl LibraryRobot<'_> {
         }
         settle();
         self
+    }
+
+    /// Whether the details of the book selected are shown beside the feeds.
+    pub fn details_pane(&self) -> bool {
+        self.inspect(LibraryWindow::details_pane)
+    }
+
+    /// The details pane of the page on screen, while it is shown.
+    fn shown_pane(&self) -> Option<(gtk::Stack, gtk::Label)> {
+        self.app
+            .app
+            .with_library(|library| {
+                let root = library.widget().clone().upcast::<gtk::Widget>();
+                let navigation = find_widget::<adw::NavigationView>(&root)
+                    .expect("the library has a navigation view");
+                let page = navigation.visible_page().expect("a feed is shown");
+                let title = find_named::<gtk::Label>(page.upcast_ref(), "book-title")?;
+                let pane = title
+                    .ancestor(gtk::Stack::static_type())
+                    .and_downcast::<gtk::Stack>()?;
+                let split = pane
+                    .ancestor(adw::OverlaySplitView::static_type())
+                    .and_downcast::<adw::OverlaySplitView>();
+                if split.is_some_and(|split| !split.shows_sidebar()) {
+                    return None;
+                }
+                Some((pane, title))
+            })
+            .expect("the library window is still open")
+    }
+
+    /// What the details pane of the page on screen shows: `empty`, `many` or
+    /// `book`, or `None` while it is hidden.
+    pub fn pane_state(&self) -> Option<String> {
+        let (pane, _) = self.shown_pane()?;
+        pane.visible_child_name().map(|name| name.to_string())
+    }
+
+    /// The title of the book whose details the page on screen shows, if any.
+    pub fn pane_title(&self) -> Option<String> {
+        let (pane, title) = self.shown_pane()?;
+        (pane.visible_child_name().as_deref() == Some("book")).then(|| title.label().to_string())
+    }
+
+    /// The id of the book the page on top details, if it details one.
+    pub fn detailed_book(&self) -> Option<String> {
+        self.inspect(|library| {
+            let page = library.browsing()?.pages().last()?;
+            page.detail().map(|detail| detail.book.id.clone())
+        })
     }
 
     /// The titles of the entries selected in the feed on top.

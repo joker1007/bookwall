@@ -23,9 +23,9 @@ use crate::reader::texture::texture_from;
 use crate::reader::{RemoteBook, RemoteOpen};
 
 use super::catalog::{
-    Browsing, Collection, CollectionPicker, Covers, FeedPage, FeedState, LIBRARIES_ID, Layout,
-    PickerState, Section, SectionKind, describe_cache_usage, fetch_collections, fetch_cover,
-    fetch_feed, library_sections, root_sections,
+    Browsing, Collection, CollectionPicker, Covers, Detail, FeedPage, FeedState, LIBRARIES_ID,
+    Layout, PickerState, Section, SectionKind, describe_cache_usage, fetch_collections,
+    fetch_cover, fetch_feed, library_sections, root_sections,
 };
 use super::collection_dialog::CollectionDialog;
 use super::feed_view::{FeedView, cache_usage_label};
@@ -98,6 +98,18 @@ pub enum LibraryInput {
     AddFavorites(Books),
     /// Choose the collection books are added to.
     PickCollection(Books),
+    /// Open a page with the details of an entry of the feed on top, by its
+    /// position in the feed, or of the first one selected.
+    ShowDetails(Option<usize>),
+    /// Open the feed of an author of the book whose details are shown, by
+    /// the author's position among them.
+    OpenAuthor(usize),
+    /// Open the feed of the series of the book whose details are shown.
+    OpenSeries,
+    /// Read the book whose details are shown.
+    ReadShown,
+    /// Show the details of the book selected beside the feeds, or hide them.
+    ToggleDetailsPane,
     /// Add the books being picked for to a collection, by its position in the list.
     AddToCollection(usize),
     /// The collection dialog with this id was closed.
@@ -117,6 +129,8 @@ pub enum LibraryInput {
 pub enum Books {
     /// Those selected in the feed on top.
     Selected,
+    /// The one whose details are shown on top.
+    Shown,
 }
 
 /// What the library asks the application to do.
@@ -267,6 +281,8 @@ pub struct LibraryWindow {
     sidebar: bool,
     /// The libraries of the server being browsed, for the sidebar.
     libraries: Vec<Section>,
+    /// Whether the details of the book selected are shown beside the feeds.
+    details_pane: bool,
 }
 
 impl fmt::Debug for LibraryWindow {
@@ -316,6 +332,12 @@ impl LibraryWindow {
     #[must_use]
     pub fn sidebar(&self) -> bool {
         self.sidebar
+    }
+
+    /// Whether the details of the book selected are shown beside the feeds.
+    #[must_use]
+    pub fn details_pane(&self) -> bool {
+        self.details_pane
     }
 
     /// The sections the sidebar leads to: the root feed and the feeds it
@@ -568,6 +590,7 @@ impl fmt::Debug for LibraryWidgets {
 
 const LAYOUT_PREFERENCE: &str = "catalog.layout";
 const SIDEBAR_PREFERENCE: &str = "catalog.sidebar";
+const DETAILS_PANE_PREFERENCE: &str = "catalog.details-pane";
 /// The name of the sidebar's row that the libraries' heading goes above.
 const FIRST_LIBRARY: &str = "first-library";
 /// How often the header bars catch up with what the disk cache holds.
@@ -609,6 +632,12 @@ impl Component for LibraryWindow {
         });
         let sidebar = init.store.preference(SIDEBAR_PREFERENCE).ok().flatten();
         let sidebar = sidebar.is_none_or(|shown| shown != "hidden");
+        let details_pane = init
+            .store
+            .preference(DETAILS_PANE_PREFERENCE)
+            .ok()
+            .flatten();
+        let details_pane = details_pane.is_some_and(|shown| shown == "shown");
         let mut model = Self {
             store: init.store,
             secrets: init.secrets,
@@ -630,6 +659,7 @@ impl Component for LibraryWindow {
             dialogs: 0,
             sidebar,
             libraries: Vec::new(),
+            details_pane,
         };
         model.cache_used = model.cache.size();
         model.reload_servers();
@@ -727,7 +757,31 @@ impl Component for LibraryWindow {
                 move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::ToggleSidebar)
             })
             .build();
-        window.add_action_entries([add_action, toggle_layout, search, show_sidebar]);
+        let show_details_pane = gio::ActionEntry::builder("show-details-pane")
+            .state(details_pane.to_variant())
+            .activate({
+                let sender = sender.clone();
+                move |_: &adw::ApplicationWindow, _, _| {
+                    sender.input(LibraryInput::ToggleDetailsPane);
+                }
+            })
+            .build();
+        let show_details = gio::ActionEntry::builder("show-details")
+            .activate({
+                let sender = sender.clone();
+                move |_: &adw::ApplicationWindow, _, _| {
+                    sender.input(LibraryInput::ShowDetails(None))
+                }
+            })
+            .build();
+        window.add_action_entries([
+            add_action,
+            toggle_layout,
+            search,
+            show_sidebar,
+            show_details_pane,
+            show_details,
+        ]);
 
         let cache_usage = cache_usage_label();
         let header = adw::HeaderBar::new();
@@ -908,6 +962,11 @@ impl Component for LibraryWindow {
                     page.selected = entries;
                 }
             }
+            LibraryInput::ShowDetails(entry) => self.show_details(entry, &sender),
+            LibraryInput::OpenAuthor(author) => self.open_author(author, &sender),
+            LibraryInput::OpenSeries => self.open_series(&sender),
+            LibraryInput::ReadShown => self.read_shown(&sender),
+            LibraryInput::ToggleDetailsPane => self.set_details_pane(!self.details_pane),
             LibraryInput::AddFavorites(books) => self.add_favorites(books, &sender),
             LibraryInput::PickCollection(books) => self.pick_collection(books, &sender),
             LibraryInput::AddToCollection(collection) => {
@@ -1093,7 +1152,7 @@ impl LibraryWindow {
         let cache_usage = self.cache_usage();
         widgets.cache_usage.set_label(&cache_usage);
         for (view, page) in widgets.feed_views.iter_mut().zip(pages) {
-            view.sync(page, self.layout);
+            view.sync(page, self.layout, self.details_pane);
             view.show_cache_usage(&cache_usage);
         }
 
@@ -1294,6 +1353,7 @@ impl LibraryWindow {
             filter: String::new(),
             revision: 0,
             selected: Vec::new(),
+            detail: None,
         });
         self.load_top_feed(sender);
     }
@@ -1341,6 +1401,14 @@ impl LibraryWindow {
         let Some(page) = browsing.pages.last_mut() else {
             return;
         };
+        // A book in no series has nothing to list beside its details.
+        if page
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.series.is_none())
+        {
+            return;
+        }
         page.set_state(FeedState::Loading);
         let (id, url) = (page.id, page.url.clone());
         let server = browsing.server.clone();
@@ -1600,9 +1668,13 @@ impl LibraryWindow {
     ) -> Option<(Vec<i64>, String, url::Url, Arc<Catalog>)> {
         let browsing = self.browsing.as_ref()?;
         let page = browsing.pages.last()?;
-        let feed = page.feed()?;
-        let picked = match books {
-            Books::Selected => page.selected_books(),
+        let (picked, base) = match books {
+            Books::Selected => (page.selected_books(), &page.url),
+            Books::Shown => {
+                let (book, base) = page.shown_book()?;
+                book.numeric_id()?;
+                (vec![book], base)
+            }
         };
         let label = match picked.as_slice() {
             [] => return None,
@@ -1610,7 +1682,11 @@ impl LibraryWindow {
             many => format!("{} 冊", many.len()),
         };
         let ids = picked.iter().filter_map(|book| book.numeric_id()).collect();
-        let url = page.url.join(link(&feed.links)?).ok()?;
+        let links = match (books, page.detail()) {
+            (Books::Shown, Some(detail)) if base == &detail.source => &detail.links,
+            _ => &page.feed()?.links,
+        };
+        let url = base.join(link(links)?).ok()?;
         let catalog = browsing.catalog.clone()?;
         Some((ids, label, url, catalog))
     }
@@ -1674,6 +1750,82 @@ impl LibraryWindow {
                 }
             })
         });
+    }
+
+    /// Opens a page with the details of the entry `entry` of the feed on
+    /// top, or of the first one selected, when it is a book.
+    fn show_details(&mut self, entry: Option<usize>, sender: &ComponentSender<Self>) {
+        let Some(page) = self.top_feed() else {
+            return;
+        };
+        let Some(feed) = page.feed() else {
+            return;
+        };
+        let entry = entry.or_else(|| page.selected.first().copied());
+        let Some(Entry::Book(book)) = entry.and_then(|entry| feed.entries.get(entry)) else {
+            return;
+        };
+        let source = page.url.clone();
+        let series = (book.series.as_ref()).and_then(|series| source.join(&series.href).ok());
+        let detail = Detail {
+            book: book.clone(),
+            source: source.clone(),
+            links: feed.links.clone(),
+            series: series.clone(),
+        };
+        let Some(browsing) = &mut self.browsing else {
+            return;
+        };
+        self.last_page += 1;
+        browsing.pages.push(FeedPage {
+            id: self.last_page,
+            url: series.unwrap_or(source),
+            title: detail.book.title.clone(),
+            state: FeedState::Loaded(Feed::default()),
+            sort: SortOrder::default(),
+            filter: String::new(),
+            revision: 0,
+            selected: Vec::new(),
+            detail: Some(Box::new(detail)),
+        });
+        self.load_top_feed(sender);
+    }
+
+    fn open_author(&mut self, author: usize, sender: &ComponentSender<Self>) {
+        let link = self.top_feed().and_then(|page| {
+            let (book, base) = page.shown_book()?;
+            let author = book.authors.get(author)?;
+            let url = base.join(author.href.as_deref()?).ok()?;
+            Some((url, author.name.clone()))
+        });
+        if let Some((url, name)) = link {
+            self.push_feed(url, name, sender);
+        }
+    }
+
+    fn open_series(&mut self, sender: &ComponentSender<Self>) {
+        let link = self.top_feed().and_then(|page| {
+            let (book, base) = page.shown_book()?;
+            let series = book.series.as_ref()?;
+            let url = base.join(&series.href).ok()?;
+            Some((
+                url,
+                series.name.clone().unwrap_or_else(|| book.title.clone()),
+            ))
+        });
+        if let Some((url, name)) = link {
+            self.push_feed(url, name, sender);
+        }
+    }
+
+    fn read_shown(&mut self, sender: &ComponentSender<Self>) {
+        let shown = self.top_feed().and_then(|page| {
+            let (book, base) = page.shown_book()?;
+            Some((base.clone(), book.clone()))
+        });
+        if let Some((base, book)) = shown {
+            self.open_book(&base, book, None, sender);
+        }
     }
 
     fn open_facet(&mut self, facet: usize, sender: &ComponentSender<Self>) {
@@ -1796,6 +1948,18 @@ impl LibraryWindow {
         let action = widgets.window.lookup_action("show-sidebar");
         if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
             action.set_state(&self.sidebar.to_variant());
+        }
+        let action = widgets.window.lookup_action("show-details-pane");
+        if let Some(action) = action.and_downcast::<gio::SimpleAction>() {
+            action.set_state(&self.details_pane.to_variant());
+        }
+    }
+
+    fn set_details_pane(&mut self, shown: bool) {
+        self.details_pane = shown;
+        let name = if shown { "shown" } else { "hidden" };
+        if let Err(error) = self.store.set_preference(DETAILS_PANE_PREFERENCE, name) {
+            tracing::warn!(%error, "cannot save whether the details pane is shown");
         }
     }
 

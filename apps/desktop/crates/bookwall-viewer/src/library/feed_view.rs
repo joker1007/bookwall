@@ -10,6 +10,7 @@ use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib, pango};
 use relm4::{ComponentSender, adw, gtk};
 
+use super::book_pane::{BookPane, PaneContent, ShownBook};
 use super::catalog::{Covers, FeedPage, FeedState, Layout};
 use super::window::{Books, LibraryInput, LibraryWindow};
 
@@ -48,12 +49,6 @@ struct Card {
 struct BookActions {
     favorite: bool,
     collect: bool,
-}
-
-impl BookActions {
-    fn any(self) -> bool {
-        self.favorite || self.collect
-    }
 }
 
 fn cards(page: &FeedPage) -> Vec<Card> {
@@ -138,6 +133,9 @@ pub(super) struct FeedView {
     selection: gtk::MultiSelection,
     favorite: gtk::Button,
     collect: gtk::Button,
+    pane: BookPane,
+    /// Holds the pane beside the entries, when the page lists any.
+    split: Option<adw::OverlaySplitView>,
     sender: ComponentSender<LibraryWindow>,
     /// Every card of the feed, in the order shown.
     cells: gio::ListStore,
@@ -375,6 +373,15 @@ impl FeedView {
         header.pack_start(&sidebar);
         header.pack_start(&cache_usage);
         header.pack_end(&crate::shortcuts::shortcuts_button());
+        if page.detail().is_none() {
+            header.pack_end(
+                &gtk::ToggleButton::builder()
+                    .icon_name("sidebar-show-right-symbolic")
+                    .tooltip_text("詳細パネルを表示")
+                    .action_name("win.show-details-pane")
+                    .build(),
+            );
+        }
         header.pack_end(&facets);
         header.pack_end(&layout);
         header.pack_end(&sort);
@@ -385,7 +392,42 @@ impl FeedView {
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.add_top_bar(&search_bar);
-        view.set_content(Some(&stack));
+        let pane = BookPane::new(covers, sender);
+        let split = |content: &gtk::Widget, position| {
+            adw::OverlaySplitView::builder()
+                .sidebar(&pane.root)
+                .content(content)
+                .sidebar_position(position)
+                .min_sidebar_width(300.0)
+                .max_sidebar_width(400.0)
+                .build()
+        };
+        let (content, split): (gtk::Widget, _) = match page.detail() {
+            Some(detail) if detail.series.is_some() => {
+                let series = detail.book.series.as_ref();
+                let name = series.and_then(|series| series.name.as_deref());
+                let heading = gtk::Label::builder()
+                    .label(format!("「{}」の本", name.unwrap_or("シリーズ")))
+                    .xalign(0.0)
+                    .margin_top(12)
+                    .margin_start(12)
+                    .margin_bottom(6)
+                    .css_classes(["title-4"])
+                    .build();
+                stack.set_vexpand(true);
+                let listing = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                listing.append(&heading);
+                listing.append(&stack);
+                let split = split(listing.upcast_ref(), gtk::PackType::Start);
+                (split.clone().upcast(), Some(split))
+            }
+            Some(_) => (pane.root.clone().upcast(), None),
+            None => {
+                let split = split(stack.upcast_ref(), gtk::PackType::End);
+                (split.clone().upcast(), Some(split))
+            }
+        };
+        view.set_content(Some(&content));
         search_bar.set_key_capture_widget(Some(&view));
 
         let filler = CellFiller {
@@ -402,6 +444,8 @@ impl FeedView {
             selection: selection.clone(),
             favorite,
             collect,
+            pane,
+            split,
             sender: sender.clone(),
             cells,
             matching,
@@ -429,7 +473,7 @@ impl FeedView {
         self.cache_usage.set_label(usage);
     }
 
-    pub(super) fn sync(&mut self, page: &FeedPage, layout: Layout) {
+    pub(super) fn sync(&mut self, page: &FeedPage, layout: Layout, details_pane: bool) {
         let showing = (page.revision, layout);
         if self.shown != Some(showing) {
             self.show_cards(page, layout);
@@ -437,6 +481,7 @@ impl FeedView {
         if self.shown_filter != page.filter() {
             self.apply_filter(page.filter(), page.id);
         }
+        self.sync_pane(page, details_pane);
         let links = page.feed().map(|feed| &feed.links);
         let selected = !page.selected_books().is_empty();
         self.favorite
@@ -445,6 +490,32 @@ impl FeedView {
         self.collect
             .set_visible(links.is_some_and(|links| links.collections.is_some()));
         self.collect.set_sensitive(selected);
+    }
+
+    fn sync_pane(&mut self, page: &FeedPage, details_pane: bool) {
+        let detailed = page.detail().is_some();
+        if let Some(split) = &self.split {
+            split.set_show_sidebar(detailed || details_pane);
+        }
+        let links = page.links();
+        let favorite = links.is_some_and(|links| links.favorites.is_some());
+        let collect = links.is_some_and(|links| links.collections.is_some());
+        let content = match page.shown_book() {
+            _ if !detailed && !details_pane => PaneContent::Empty,
+            Some((book, base)) => PaneContent::One(Box::new(ShownBook {
+                book: book.clone(),
+                base: base.clone(),
+                favorite,
+                collect,
+                detailed,
+            })),
+            None if page.selected().len() > 1 => match page.selected_books().len() {
+                0 => PaneContent::Empty,
+                count => PaneContent::Many(count),
+            },
+            None => PaneContent::Empty,
+        };
+        self.pane.show(content, favorite, collect);
     }
 
     fn show_cards(&mut self, page: &FeedPage, layout: Layout) {
@@ -649,6 +720,7 @@ impl FeedView {
         for &position in self.cover_cells.get(url).into_iter().flatten() {
             self.redraw(position);
         }
+        self.pane.cover_loaded(url);
     }
 
     /// Redraws the cells of `books`, whose files came into the cache or left it.
@@ -771,7 +843,7 @@ fn cell_factory(
                         return;
                     };
                     let card = card.borrow::<Rc<Card>>();
-                    if card.actions.any() {
+                    if card.book.is_some() {
                         gesture.set_state(gtk::EventSequenceState::Claimed);
                         // The menu acts on the selection, which takes in the cell clicked.
                         if !item.is_selected() {
@@ -822,6 +894,8 @@ fn cell_factory(
     factory
 }
 
+type MenuInput = Box<dyn Fn() -> LibraryInput>;
+
 /// Pops up what can be done with the book of `card`, at a point of its cell.
 fn show_book_menu(
     cell: &gtk::Box,
@@ -848,13 +922,23 @@ fn show_book_menu(
             "コレクションに追加…".to_owned(),
         )
     };
-    let offered = [
+    let entry = card.entry;
+    let offered: [(bool, String, MenuInput); 3] = [
+        (
+            true,
+            "詳細を表示".to_owned(),
+            Box::new(move || LibraryInput::ShowDetails(Some(entry))),
+        ),
         (
             card.actions.favorite,
             favorite,
-            LibraryInput::AddFavorites as fn(Books) -> LibraryInput,
+            Box::new(|| LibraryInput::AddFavorites(Books::Selected)),
         ),
-        (card.actions.collect, collect, LibraryInput::PickCollection),
+        (
+            card.actions.collect,
+            collect,
+            Box::new(|| LibraryInput::PickCollection(Books::Selected)),
+        ),
     ];
     for (_, label, input) in offered.into_iter().filter(|(offered, ..)| *offered) {
         let item = gtk::Button::builder().css_classes(["flat"]).build();
@@ -867,7 +951,7 @@ fn show_book_menu(
                 if let Some(popover) = popover.upgrade() {
                     popover.popdown();
                 }
-                sender.input(input(Books::Selected));
+                sender.input(input());
             }
         });
         items.append(&item);
