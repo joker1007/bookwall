@@ -10,8 +10,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Jobs skipped by `if` count as passed for required status checks, so this
+  # job must be a required check too: when it fails, the jobs after it are skipped.
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      server: ${{ steps.filter.outputs.server }}
+      client: ${{ steps.filter.outputs.client }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+      desktop: ${{ steps.filter.outputs.desktop }}
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      # A push is compared with git against the commit before it.
+      - uses: actions/checkout@v7
+
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          filters: |
+            workflow: &workflow
+              - '.github/workflows/ci.yml'
+            server:
+              - *workflow
+              - 'server/**'
+            client:
+              - *workflow
+              - 'client/**'
+            e2e:
+              - *workflow
+              - 'server/**'
+              - 'client/**'
+            desktop:
+              - *workflow
+              - 'apps/desktop/**'
+            android:
+              - *workflow
+              - 'apps/android/**'
+
   server-test:
     name: Server (RSpec)
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -40,6 +83,8 @@ jobs:
 
   server-lint:
     name: Server (RuboCop / Brakeman / bundler-audit)
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -66,6 +111,8 @@ jobs:
 
   client:
     name: Client (Oxlint / build)
+    needs: changes
+    if: needs.changes.outputs.client == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -96,6 +143,8 @@ jobs:
 
   desktop:
     name: Desktop (fmt / clippy / test)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-latest
     env:
       # Debug info makes up most of target/; panics still tell their file:line.
@@ -137,6 +186,8 @@ jobs:
 
   e2e:
     name: E2E (Playwright)
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -184,6 +235,8 @@ jobs:
 
   android:
     name: Android (unit tests)
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
