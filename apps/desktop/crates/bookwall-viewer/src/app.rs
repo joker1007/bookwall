@@ -59,7 +59,7 @@ const DEFAULT_ACCELS: [(&str, &[&str]); 37] = [
     ("win.toggle-fullscreen", &["F11", "f"]),
     ("win.toggle-menu", &["m"]),
     ("win.next-page", &["space", "Page_Down", "Down"]),
-    ("win.previous-page", &["BackSpace", "Page_Up", "Up"]),
+    ("win.previous-page", &["BackSpace", "<Shift>space", "Page_Up", "Up"]),
     ("win.go-left", &["Left"]),
     ("win.go-right", &["Right"]),
     ("win.go-left-single", &["<Shift>Left"]),
