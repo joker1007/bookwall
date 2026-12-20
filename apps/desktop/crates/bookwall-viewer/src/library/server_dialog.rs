@@ -25,111 +25,9 @@ impl ServerDialog {
         sender: &ComponentSender<LibraryWindow>,
     ) -> Self {
         let editing = editor.editing().is_some();
-        let name = adw::EntryRow::builder()
-            .title("名前")
-            .text(&form.name)
-            .build();
-        let url = adw::EntryRow::builder()
-            .title("OPDS の URL")
-            .text(&form.url)
-            .input_purpose(gtk::InputPurpose::Url)
-            .build();
-        let server = adw::PreferencesGroup::new();
-        server.add(&name);
-        server.add(&url);
-
-        let labels: Vec<&str> = AuthChoice::ALL
-            .iter()
-            .map(|choice| choice.label())
-            .collect();
-        let selected = AuthChoice::ALL
-            .iter()
-            .position(|choice| *choice == form.auth);
-        let auth = adw::ComboRow::builder()
-            .title("方式")
-            .model(&gtk::StringList::new(&labels))
-            .selected(selected.unwrap_or(0) as u32)
-            .build();
-        let username = adw::EntryRow::builder()
-            .title("ユーザー名")
-            .text(&form.username)
-            .build();
-        let secret = adw::PasswordEntryRow::new();
-        let authentication = adw::PreferencesGroup::builder().title("認証").build();
-        authentication.add(&auth);
-        authentication.add(&username);
-        authentication.add(&secret);
-        if editing {
-            authentication.set_description(Some(
-                "パスワードやトークンは、空欄のままにすると保存済みのものを使います",
-            ));
-        }
-
-        let show_auth_rows = {
-            let (username, secret) = (username.clone(), secret.clone());
-            move |row: &adw::ComboRow| {
-                let choice = AuthChoice::ALL[row.selected() as usize];
-                username.set_visible(choice == AuthChoice::Basic);
-                secret.set_visible(choice != AuthChoice::None);
-                secret.set_title(if choice == AuthChoice::Bearer {
-                    "トークン"
-                } else {
-                    "パスワード"
-                });
-            }
-        };
-        show_auth_rows(&auth);
-        auth.connect_selected_notify(show_auth_rows);
-
-        let accept_invalid = adw::SwitchRow::builder()
-            .title("自己署名証明書を許可")
-            .subtitle("このサーバーへの接続に限り、証明書を検証しません")
-            .active(form.certificates == CertificatePolicy::AcceptInvalid)
-            .build();
-        let security = adw::PreferencesGroup::new();
-        security.add(&accept_invalid);
-
-        let auto_connect = adw::SwitchRow::builder()
-            .title("起動時に自動で接続")
-            .subtitle("次回から、起動するとこのサーバーのカタログを開きます")
-            .active(form.auto_connect)
-            .build();
-        let startup = adw::PreferencesGroup::new();
-        startup.add(&auto_connect);
-
-        let read_form = Rc::new(move || {
-            let typed = secret.text().to_string();
-            ServerForm {
-                name: name.text().to_string(),
-                url: url.text().to_string(),
-                auth: AuthChoice::ALL[auth.selected() as usize],
-                username: username.text().to_string(),
-                secret: (!editing || !typed.is_empty()).then_some(typed),
-                certificates: if accept_invalid.is_active() {
-                    CertificatePolicy::AcceptInvalid
-                } else {
-                    CertificatePolicy::Verify
-                },
-                auto_connect: auto_connect.is_active(),
-            }
-        });
-
-        let test = gtk::Button::builder()
-            .label("接続テスト")
-            .halign(gtk::Align::Start)
-            .build();
-        test.connect_clicked({
-            let (read_form, sender) = (Rc::clone(&read_form), sender.clone());
-            move |_| sender.input(LibraryInput::TestConnection(read_form()))
-        });
-        let connection = gtk::Label::builder()
-            .xalign(0.0)
-            .wrap(true)
-            .hexpand(true)
-            .build();
-        let testing = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        testing.append(&test);
-        testing.append(&connection);
+        let (fields, groups) = Fields::new(form, editing);
+        let read_form: Rc<dyn Fn() -> ServerForm> = Rc::new(move || fields.read(editing));
+        let (testing, test, connection) = testing_row(&read_form, sender);
 
         let error = gtk::Label::builder()
             .xalign(0.0)
@@ -146,10 +44,9 @@ impl ServerDialog {
             .margin_start(18)
             .margin_end(18)
             .build();
-        content.append(&server);
-        content.append(&authentication);
-        content.append(&security);
-        content.append(&startup);
+        for group in &groups {
+            content.append(group);
+        }
         content.append(&testing);
         content.append(&error);
 
@@ -240,4 +137,145 @@ impl ServerDialog {
     pub(super) fn close(&self) {
         self.dialog.close();
     }
+}
+
+/// The rows of the dialog that are read back into a [`ServerForm`].
+struct Fields {
+    name: adw::EntryRow,
+    url: adw::EntryRow,
+    auth: adw::ComboRow,
+    username: adw::EntryRow,
+    secret: adw::PasswordEntryRow,
+    accept_invalid: adw::SwitchRow,
+    auto_connect: adw::SwitchRow,
+}
+
+impl Fields {
+    /// The rows filled in with `form`, and the groups that hold them, in order.
+    fn new(form: &ServerForm, editing: bool) -> (Self, [adw::PreferencesGroup; 4]) {
+        let name = adw::EntryRow::builder()
+            .title("名前")
+            .text(&form.name)
+            .build();
+        let url = adw::EntryRow::builder()
+            .title("OPDS の URL")
+            .text(&form.url)
+            .input_purpose(gtk::InputPurpose::Url)
+            .build();
+        let server = adw::PreferencesGroup::new();
+        server.add(&name);
+        server.add(&url);
+
+        let labels: Vec<&str> = AuthChoice::ALL
+            .iter()
+            .map(|choice| choice.label())
+            .collect();
+        let selected = AuthChoice::ALL
+            .iter()
+            .position(|choice| *choice == form.auth);
+        let auth = adw::ComboRow::builder()
+            .title("方式")
+            .model(&gtk::StringList::new(&labels))
+            .selected(selected.unwrap_or(0) as u32)
+            .build();
+        let username = adw::EntryRow::builder()
+            .title("ユーザー名")
+            .text(&form.username)
+            .build();
+        let secret = adw::PasswordEntryRow::new();
+        let authentication = adw::PreferencesGroup::builder().title("認証").build();
+        authentication.add(&auth);
+        authentication.add(&username);
+        authentication.add(&secret);
+        if editing {
+            authentication.set_description(Some(
+                "パスワードやトークンは、空欄のままにすると保存済みのものを使います",
+            ));
+        }
+
+        let show_auth_rows = {
+            let (username, secret) = (username.clone(), secret.clone());
+            move |row: &adw::ComboRow| {
+                let choice = AuthChoice::ALL[row.selected() as usize];
+                username.set_visible(choice == AuthChoice::Basic);
+                secret.set_visible(choice != AuthChoice::None);
+                secret.set_title(if choice == AuthChoice::Bearer {
+                    "トークン"
+                } else {
+                    "パスワード"
+                });
+            }
+        };
+        show_auth_rows(&auth);
+        auth.connect_selected_notify(show_auth_rows);
+
+        let accept_invalid = adw::SwitchRow::builder()
+            .title("自己署名証明書を許可")
+            .subtitle("このサーバーへの接続に限り、証明書を検証しません")
+            .active(form.certificates == CertificatePolicy::AcceptInvalid)
+            .build();
+        let security = adw::PreferencesGroup::new();
+        security.add(&accept_invalid);
+
+        let auto_connect = adw::SwitchRow::builder()
+            .title("起動時に自動で接続")
+            .subtitle("次回から、起動するとこのサーバーのカタログを開きます")
+            .active(form.auto_connect)
+            .build();
+        let startup = adw::PreferencesGroup::new();
+        startup.add(&auto_connect);
+
+        let fields = Self {
+            name,
+            url,
+            auth,
+            username,
+            secret,
+            accept_invalid,
+            auto_connect,
+        };
+        (fields, [server, authentication, security, startup])
+    }
+
+    /// What is typed in. An empty secret of a server being edited is left as it is kept.
+    fn read(&self, editing: bool) -> ServerForm {
+        let typed = self.secret.text().to_string();
+        ServerForm {
+            name: self.name.text().to_string(),
+            url: self.url.text().to_string(),
+            auth: AuthChoice::ALL[self.auth.selected() as usize],
+            username: self.username.text().to_string(),
+            secret: (!editing || !typed.is_empty()).then_some(typed),
+            certificates: if self.accept_invalid.is_active() {
+                CertificatePolicy::AcceptInvalid
+            } else {
+                CertificatePolicy::Verify
+            },
+            auto_connect: self.auto_connect.is_active(),
+        }
+    }
+}
+
+/// The button that tests the connection, the label that tells how it went, and their row.
+fn testing_row(
+    read_form: &Rc<dyn Fn() -> ServerForm>,
+    sender: &ComponentSender<LibraryWindow>,
+) -> (gtk::Box, gtk::Button, gtk::Label) {
+    let test = gtk::Button::builder()
+        .label("接続テスト")
+        .halign(gtk::Align::Start)
+        .build();
+    test.connect_clicked({
+        let (read_form, sender) = (Rc::clone(read_form), sender.clone());
+        move |_| sender.input(LibraryInput::TestConnection(read_form()))
+    });
+    let connection = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .hexpand(true)
+        .build();
+    let testing = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    testing.append(&test);
+    testing.append(&connection);
+    (testing, test, connection)
 }

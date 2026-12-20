@@ -131,6 +131,10 @@ impl SyncActivity {
 
     /// Waits until nothing is on its way, for `limit` at most. Returns
     /// whether everything arrived.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a thread panicked while it counted.
     pub fn wait_idle(&self, limit: Duration) -> bool {
         let deadline = Instant::now() + limit;
         let mut pending = self.pending.lock().expect("lock poisoned");

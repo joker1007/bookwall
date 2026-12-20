@@ -183,6 +183,10 @@ impl PageImage {
 
     /// Scales the image down to fit in a square of `max_side` pixels, keeping
     /// its proportions. An image that already fits is returned as it is.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the image does not hold `width` x `height` pixels.
     #[must_use]
     pub fn into_thumbnail(self, max_side: u32) -> Self {
         if self.width.max(self.height) <= max_side || self.width == 0 || self.height == 0 {

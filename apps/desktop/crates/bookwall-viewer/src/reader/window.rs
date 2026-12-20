@@ -5,10 +5,10 @@ use bookwall_core::book::OpenBook;
 use bookwall_core::epub::{EpubEvent, EpubPosition, EpubSettings};
 use bookwall_core::pdf::TocEntry;
 use bookwall_core::reader::{
-    BookSettings, ClickZone, FitMode, Outcome, Placement, ReaderAction, ReaderSession,
-    ReadingDirection, Side, Size, SpreadMode, StepSize,
+    BookSettings, ClickZone, ClickZoneConfig, FitMode, Outcome, Placement, ReaderAction,
+    ReaderSession, ReadingDirection, Side, Size, SpreadMode, StepSize,
 };
-use bookwall_core::store::Store;
+use bookwall_core::store::{BookKey, Store};
 use bookwall_core::sync::ProgressPusher;
 use relm4::adw::prelude::*;
 use relm4::gtk::{self, gdk, gio, glib};
@@ -96,6 +96,16 @@ pub enum SettingChange {
     FitMode(FitMode),
     WideSingle(bool),
 }
+impl SettingChange {
+    pub(super) fn apply(self, settings: &mut BookSettings) {
+        match self {
+            Self::Direction(direction) => settings.direction = direction,
+            Self::SpreadMode(mode) => settings.spread_mode = mode,
+            Self::FitMode(mode) => settings.fit_mode = mode,
+            Self::WideSingle(alone) => settings.wide_single = alone,
+        }
+    }
+}
 
 /// A setting that a keyboard shortcut steps through its values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +113,35 @@ pub enum SettingKind {
     Direction,
     SpreadMode,
     FitMode,
+}
+impl SettingKind {
+    /// `settings` with this setting at its next value.
+    fn next(self, settings: BookSettings) -> BookSettings {
+        let mut changed = settings;
+        match self {
+            Self::Direction => {
+                changed.direction = match settings.direction {
+                    ReadingDirection::Rtl => ReadingDirection::Ltr,
+                    ReadingDirection::Ltr => ReadingDirection::Rtl,
+                };
+            }
+            Self::SpreadMode => {
+                changed.spread_mode = match settings.spread_mode {
+                    SpreadMode::Off => SpreadMode::Auto,
+                    SpreadMode::Auto => SpreadMode::On,
+                    SpreadMode::On => SpreadMode::Off,
+                };
+            }
+            Self::FitMode => {
+                changed.fit_mode = match settings.fit_mode {
+                    FitMode::Width => FitMode::Height,
+                    FitMode::Height => FitMode::Half,
+                    FitMode::Half => FitMode::Width,
+                };
+            }
+        }
+        changed
+    }
 }
 
 #[derive(Debug)]
@@ -327,27 +366,7 @@ impl Component for ReaderWindow {
     ) -> ComponentParts<Self> {
         let name = init.origin.title();
         window.set_title(Some(&name));
-        let title = adw::WindowTitle::new(&name, "");
-        let header = adw::HeaderBar::builder().title_widget(&title).build();
-        header.pack_end(&crate::shortcuts::shortcuts_button());
-        // The bars are drawn over the page, so showing them does not resize it.
-        let toolbar = adw::ToolbarView::builder()
-            .extend_content_to_top_edge(true)
-            .extend_content_to_bottom_edge(true)
-            .top_bar_style(adw::ToolbarStyle::Raised)
-            .bottom_bar_style(adw::ToolbarStyle::Raised)
-            .build();
-        toolbar.add_top_bar(&header);
-        let toasts = adw::ToastOverlay::new();
-        // The table of contents, when the book has one, is shown beside it.
-        let split = adw::OverlaySplitView::builder()
-            .content(&toolbar)
-            .show_sidebar(false)
-            .min_sidebar_width(240.0)
-            .max_sidebar_width(380.0)
-            .build();
-        toasts.set_child(Some(&split));
-        window.set_content(Some(&toasts));
+        let (title, header, toolbar, toasts, split) = frame(&window, &name);
         input::install_window_actions(&window, &sender);
 
         let mut toc = Vec::new();
@@ -361,56 +380,25 @@ impl Component for ReaderWindow {
             } => {
                 toc = entries;
                 let key = init.origin.key();
-                let saved = init.store.reader_state(&key).unwrap_or_else(|error| {
-                    tracing::warn!(%error, "cannot read the saved reader state");
-                    None
-                });
-                // The book resumes from wherever it was read furthest.
-                let here = saved.map(|saved| saved.current_page);
-                let resumed = here.into_iter().chain(init.server_page).max();
-                let start = init.start_page.or(start_page).or(resumed).unwrap_or(0);
-                let settings = saved.map_or_else(
-                    || {
-                        init.store.default_book_settings().unwrap_or_else(|error| {
-                            tracing::warn!(%error, "cannot read the default reader settings");
-                            BookSettings::default()
-                        })
-                    },
-                    |saved| saved.settings,
+                let asked = init.start_page.or(start_page);
+                let session = resumed_session(
+                    &init.store,
+                    &key,
+                    source.page_count(),
+                    asked,
+                    init.server_page,
                 );
-                let session = ReaderSession::new(source.page_count(), start, settings);
                 let saver = page_saver(init.store, key, init.sync);
-                window.connect_close_request({
+                flush_on_close(&window, {
                     let saver = saver.clone();
-                    move |_| {
-                        saver.flush();
-                        glib::Propagation::Proceed
-                    }
+                    move || saver.flush()
                 });
                 input::install_page_actions(&window, &sender);
 
                 let thumbnails = Thumbnails::shared(source.clone());
                 let widgets = PageWidgets::new(&sender, session.page_count(), &thumbnails);
-                let overlay = gtk::Overlay::builder().child(&widgets.page_view).build();
-                overlay.add_overlay(&widgets.error);
-                overlay.add_overlay(widgets.thumbnails.widget());
-                toolbar.set_content(Some(&overlay));
-                toolbar.add_bottom_bar(&widgets.bottom_bar());
-                header.pack_end(widgets.settings.button());
-                popup_action(&window, "show-settings", widgets.settings.button());
-                header.pack_end(&thumbnails_button());
-                if !toc.is_empty() {
-                    let panel = TocPanel::new(&sender);
-                    panel.set_rows(toc.iter().map(|entry| TocRow {
-                        title: entry.title.clone(),
-                        depth: entry.depth,
-                        detail: entry.page.map(|page| (page + 1).to_string()),
-                        linked: entry.page.is_some(),
-                    }));
-                    header.pack_start(panel.button());
-                    split.set_sidebar(Some(panel.pane()));
-                    toc_panel = Some(panel);
-                }
+                let bars = (&toolbar, &header, &split);
+                toc_panel = place_pages(&widgets, &toc, &window, bars, &sender);
                 (
                     Some(Pages::new(source, session, saver)),
                     Some(thumbnails),
@@ -425,24 +413,13 @@ impl Component for ReaderWindow {
                 };
                 let (reader, book_view) =
                     EpubReader::open(&path, book, init.store, init.presentation, &sender);
-                let widgets = EpubWidgets::new(&book_view, &sender);
-                // Reflowed text is laid out between the bars, not under them.
-                toolbar.set_extend_content_to_top_edge(false);
-                toolbar.set_extend_content_to_bottom_edge(false);
-                toolbar.set_content(Some(widgets.content()));
-                toolbar.add_bottom_bar(widgets.bottom_bar());
-                header.pack_end(widgets.settings_button());
-                header.pack_start(widgets.toc().button());
-                split.set_sidebar(Some(widgets.toc().pane()));
-                popup_action(&window, "show-settings", widgets.settings_button());
-                input::install_page_actions(&window, &sender);
-                window.connect_close_request({
-                    let saver = reader.position_saver();
-                    move |_| {
-                        saver.flush();
-                        glib::Propagation::Proceed
-                    }
-                });
+                let widgets = place_epub(
+                    &book_view,
+                    &reader,
+                    &window,
+                    (&toolbar, &header, &split),
+                    &sender,
+                );
                 epub = Some(reader);
                 epub_widgets = Some(widgets);
                 (None, None, None)
@@ -700,108 +677,8 @@ impl ReaderWindow {
         };
         let session = &mut pages.session;
         let (page, settings) = (session.current_page(), session.settings());
-        let outcome = match input {
-            ReaderInput::Perform(action) => session.perform(action),
-            ReaderInput::Side(side, step) => session.perform(side.action(settings.direction, step)),
-            ReaderInput::Click(zone) => {
-                let zones = self.input.click_zones();
-                session.perform(zones.action_for(zone, settings.direction))
-            }
-            ReaderInput::GoTo(page) => {
-                session.go_to(page);
-                Outcome::Moved
-            }
-            ReaderInput::ChangeSetting(change) => {
-                let mut changed = settings;
-                match change {
-                    SettingChange::Direction(direction) => changed.direction = direction,
-                    SettingChange::SpreadMode(mode) => changed.spread_mode = mode,
-                    SettingChange::FitMode(mode) => changed.fit_mode = mode,
-                    SettingChange::WideSingle(alone) => changed.wide_single = alone,
-                }
-                if changed != settings {
-                    session.set_settings(changed);
-                }
-                Outcome::Moved
-            }
-            ReaderInput::CycleSetting(kind) => {
-                let mut changed = settings;
-                match kind {
-                    SettingKind::Direction => {
-                        changed.direction = match settings.direction {
-                            ReadingDirection::Rtl => ReadingDirection::Ltr,
-                            ReadingDirection::Ltr => ReadingDirection::Rtl,
-                        };
-                    }
-                    SettingKind::SpreadMode => {
-                        changed.spread_mode = match settings.spread_mode {
-                            SpreadMode::Off => SpreadMode::Auto,
-                            SpreadMode::Auto => SpreadMode::On,
-                            SpreadMode::On => SpreadMode::Off,
-                        };
-                    }
-                    SettingKind::FitMode => {
-                        changed.fit_mode = match settings.fit_mode {
-                            FitMode::Width => FitMode::Height,
-                            FitMode::Height => FitMode::Half,
-                            FitMode::Half => FitMode::Width,
-                        };
-                    }
-                }
-                session.set_settings(changed);
-                Outcome::Moved
-            }
-            ReaderInput::ToggleSpread => {
-                let mut changed = settings;
-                changed.spread_mode = if session.spread_enabled() {
-                    SpreadMode::Off
-                } else {
-                    SpreadMode::On
-                };
-                session.set_settings(changed);
-                Outcome::Moved
-            }
-            ReaderInput::NudgeOffset => {
-                session.toggle_offset();
-                Outcome::Moved
-            }
-            ReaderInput::ViewportResized(width, height) => {
-                session.set_viewport(Size::new(width as f32, height as f32));
-                Outcome::Moved
-            }
-            ReaderInput::Zoom { factor, anchor } => {
-                let viewport = session.viewport();
-                let center = (viewport.width / 2.0, viewport.height / 2.0);
-                session.zoom_at(factor, anchor.unwrap_or(center));
-                Outcome::Moved
-            }
-            ReaderInput::ZoomReset => {
-                session.reset_zoom();
-                Outcome::Moved
-            }
-            ReaderInput::Drag { dx, dy, .. } | ReaderInput::Pan { dx, dy } => {
-                session.drag(dx, dy);
-                Outcome::Moved
-            }
-            ReaderInput::Scrub(_)
-            | ReaderInput::Epub(_)
-            | ReaderInput::Seek(_)
-            | ReaderInput::ChangeEpubSetting(_)
-            | ReaderInput::ApplyEpubSettings(_)
-            | ReaderInput::ScrubRested(_)
-            | ReaderInput::AssignClickZone(..)
-            | ReaderInput::ToggleThumbnails
-            | ReaderInput::SelectThumbnail(_)
-            | ReaderInput::OpenTocEntry(_)
-            | ReaderInput::RequestThumbnail(_)
-            | ReaderInput::Escape
-            | ReaderInput::ToggleMenu
-            | ReaderInput::ToggleToc
-            | ReaderInput::CopySelection
-            | ReaderInput::ToggleFullscreen
-            | ReaderInput::Notice(_)
-            | ReaderInput::FullscreenChanged(_) => Outcome::Unchanged,
-        };
+        let zones = self.input.click_zones();
+        let outcome = perform(session, input, zones);
         if outcome == Outcome::ToggleMenu {
             self.menu_visible = !self.menu_visible;
         }
@@ -970,4 +847,216 @@ fn thumbnails_button() -> gtk::Button {
         .tooltip_text("サムネイル一覧")
         .action_name("win.show-thumbnails")
         .build()
+}
+
+/// The bars and panes of a reader window, around the book it shows.
+fn frame(
+    window: &adw::ApplicationWindow,
+    name: &str,
+) -> (
+    adw::WindowTitle,
+    adw::HeaderBar,
+    adw::ToolbarView,
+    adw::ToastOverlay,
+    adw::OverlaySplitView,
+) {
+    let title = adw::WindowTitle::new(name, "");
+    let header = adw::HeaderBar::builder().title_widget(&title).build();
+    header.pack_end(&crate::shortcuts::shortcuts_button());
+    // The bars are drawn over the page, so showing them does not resize it.
+    let toolbar = adw::ToolbarView::builder()
+        .extend_content_to_top_edge(true)
+        .extend_content_to_bottom_edge(true)
+        .top_bar_style(adw::ToolbarStyle::Raised)
+        .bottom_bar_style(adw::ToolbarStyle::Raised)
+        .build();
+    toolbar.add_top_bar(&header);
+    let toasts = adw::ToastOverlay::new();
+    // The table of contents, when the book has one, is shown beside it.
+    let split = adw::OverlaySplitView::builder()
+        .content(&toolbar)
+        .show_sidebar(false)
+        .min_sidebar_width(240.0)
+        .max_sidebar_width(380.0)
+        .build();
+    toasts.set_child(Some(&split));
+    window.set_content(Some(&toasts));
+    (title, header, toolbar, toasts, split)
+}
+
+/// The session of a book of pages. It resumes from wherever the book was
+/// read furthest, unless a page is `asked` for; a book never read starts
+/// with the default settings.
+fn resumed_session(
+    store: &Store,
+    key: &BookKey,
+    page_count: usize,
+    asked: Option<usize>,
+    server_page: Option<usize>,
+) -> ReaderSession {
+    let saved = store.reader_state(key).unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot read the saved reader state");
+        None
+    });
+    let here = saved.map(|saved| saved.current_page);
+    let resumed = here.into_iter().chain(server_page).max();
+    let start = asked.or(resumed).unwrap_or(0);
+    let settings = saved.map_or_else(
+        || {
+            store.default_book_settings().unwrap_or_else(|error| {
+                tracing::warn!(%error, "cannot read the default reader settings");
+                BookSettings::default()
+            })
+        },
+        |saved| saved.settings,
+    );
+    ReaderSession::new(page_count, start, settings)
+}
+
+/// The panel that lists the table of contents of a book of pages, if it has one.
+fn page_toc_panel(toc: &[TocEntry], sender: &ComponentSender<ReaderWindow>) -> Option<TocPanel> {
+    if toc.is_empty() {
+        return None;
+    }
+    let panel = TocPanel::new(sender);
+    panel.set_rows(toc.iter().map(|entry| TocRow {
+        title: entry.title.clone(),
+        depth: entry.depth,
+        detail: entry.page.map(|page| (page + 1).to_string()),
+        linked: entry.page.is_some(),
+    }));
+    Some(panel)
+}
+
+/// Puts the widgets of an EPUB in the window's bars and panes.
+fn place_epub(
+    book_view: &gtk::Widget,
+    reader: &EpubReader,
+    window: &adw::ApplicationWindow,
+    (toolbar, header, split): (&adw::ToolbarView, &adw::HeaderBar, &adw::OverlaySplitView),
+    sender: &ComponentSender<ReaderWindow>,
+) -> EpubWidgets {
+    let widgets = EpubWidgets::new(book_view, sender);
+    // Reflowed text is laid out between the bars, not under them.
+    toolbar.set_extend_content_to_top_edge(false);
+    toolbar.set_extend_content_to_bottom_edge(false);
+    toolbar.set_content(Some(widgets.content()));
+    toolbar.add_bottom_bar(widgets.bottom_bar());
+    header.pack_end(widgets.settings_button());
+    header.pack_start(widgets.toc().button());
+    split.set_sidebar(Some(widgets.toc().pane()));
+    popup_action(window, "show-settings", widgets.settings_button());
+    input::install_page_actions(window, sender);
+    flush_on_close(window, {
+        let saver = reader.position_saver();
+        move || saver.flush()
+    });
+    widgets
+}
+
+/// Does what `input` asks of the pages of a book.
+fn perform(session: &mut ReaderSession, input: ReaderInput, zones: ClickZoneConfig) -> Outcome {
+    let settings = session.settings();
+    match input {
+        ReaderInput::Perform(action) => session.perform(action),
+        ReaderInput::Side(side, step) => session.perform(side.action(settings.direction, step)),
+        ReaderInput::Click(zone) => session.perform(zones.action_for(zone, settings.direction)),
+        ReaderInput::GoTo(page) => {
+            session.go_to(page);
+            Outcome::Moved
+        }
+        ReaderInput::ChangeSetting(change) => {
+            let mut changed = settings;
+            change.apply(&mut changed);
+            if changed != settings {
+                session.set_settings(changed);
+            }
+            Outcome::Moved
+        }
+        ReaderInput::CycleSetting(kind) => {
+            session.set_settings(kind.next(settings));
+            Outcome::Moved
+        }
+        ReaderInput::ToggleSpread => {
+            let mut changed = settings;
+            changed.spread_mode = if session.spread_enabled() {
+                SpreadMode::Off
+            } else {
+                SpreadMode::On
+            };
+            session.set_settings(changed);
+            Outcome::Moved
+        }
+        ReaderInput::NudgeOffset => {
+            session.toggle_offset();
+            Outcome::Moved
+        }
+        ReaderInput::ViewportResized(width, height) => {
+            session.set_viewport(Size::new(width as f32, height as f32));
+            Outcome::Moved
+        }
+        ReaderInput::Zoom { factor, anchor } => {
+            let viewport = session.viewport();
+            let center = (viewport.width / 2.0, viewport.height / 2.0);
+            session.zoom_at(factor, anchor.unwrap_or(center));
+            Outcome::Moved
+        }
+        ReaderInput::ZoomReset => {
+            session.reset_zoom();
+            Outcome::Moved
+        }
+        ReaderInput::Drag { dx, dy, .. } | ReaderInput::Pan { dx, dy } => {
+            session.drag(dx, dy);
+            Outcome::Moved
+        }
+        ReaderInput::Scrub(_)
+        | ReaderInput::Epub(_)
+        | ReaderInput::Seek(_)
+        | ReaderInput::ChangeEpubSetting(_)
+        | ReaderInput::ApplyEpubSettings(_)
+        | ReaderInput::ScrubRested(_)
+        | ReaderInput::AssignClickZone(..)
+        | ReaderInput::ToggleThumbnails
+        | ReaderInput::SelectThumbnail(_)
+        | ReaderInput::OpenTocEntry(_)
+        | ReaderInput::RequestThumbnail(_)
+        | ReaderInput::Escape
+        | ReaderInput::ToggleMenu
+        | ReaderInput::ToggleToc
+        | ReaderInput::CopySelection
+        | ReaderInput::ToggleFullscreen
+        | ReaderInput::Notice(_)
+        | ReaderInput::FullscreenChanged(_) => Outcome::Unchanged,
+    }
+}
+
+/// Runs `flush` before the window closes, so that nothing waits to be saved.
+fn flush_on_close(window: &adw::ApplicationWindow, flush: impl Fn() + 'static) {
+    window.connect_close_request(move |_| {
+        flush();
+        glib::Propagation::Proceed
+    });
+}
+
+/// Puts the widgets of a book of pages in the window's bars and panes.
+/// Returns the panel of its table of contents, if it has one.
+fn place_pages(
+    widgets: &PageWidgets,
+    toc: &[TocEntry],
+    window: &adw::ApplicationWindow,
+    (toolbar, header, split): (&adw::ToolbarView, &adw::HeaderBar, &adw::OverlaySplitView),
+    sender: &ComponentSender<ReaderWindow>,
+) -> Option<TocPanel> {
+    let overlay = gtk::Overlay::builder().child(&widgets.page_view).build();
+    overlay.add_overlay(&widgets.error);
+    overlay.add_overlay(widgets.thumbnails.widget());
+    toolbar.set_content(Some(&overlay));
+    toolbar.add_bottom_bar(&widgets.bottom_bar());
+    header.pack_end(widgets.settings.button());
+    popup_action(window, "show-settings", widgets.settings.button());
+    header.pack_end(&thumbnails_button());
+    let panel = page_toc_panel(toc, sender)?;
+    header.pack_start(panel.button());
+    split.set_sidebar(Some(panel.pane()));
+    Some(panel)
 }

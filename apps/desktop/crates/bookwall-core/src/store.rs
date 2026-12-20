@@ -399,10 +399,11 @@ impl Store {
         for row in rows {
             let row = row?;
             let id = row.id;
-            match row.into_server() {
-                Some(server) => servers.push(server),
+            if let Some(server) = row.into_server() {
+                servers.push(server);
+            } else {
                 // Written by a version with rules this one does not know.
-                None => tracing::warn!(id, "skipping a stored server that is not valid"),
+                tracing::warn!(id, "skipping a stored server that is not valid");
             }
         }
         Ok(servers)

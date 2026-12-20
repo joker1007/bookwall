@@ -32,6 +32,10 @@ pub fn sort(names: Vec<String>) -> Vec<String> {
 }
 
 /// [`sort`] order of `items` by the name `name` gives each.
+///
+/// # Panics
+///
+/// Never, unless this function is wrong: each item is placed once.
 #[must_use]
 pub fn sort_by_name<T>(mut items: Vec<T>, name: impl Fn(&T) -> &str) -> Vec<T> {
     items.sort_by(|a, b| compare(name(a), name(b)));

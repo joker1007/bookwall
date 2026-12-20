@@ -81,24 +81,23 @@ impl RemotePageSource {
             .name("book-file".to_owned())
             .spawn(move || {
                 let cache = catalog.cache();
-                let path = match cache.path(&key) {
-                    Some(path) => path,
-                    None => {
-                        let downloaded = cache.put_with(&key, |out| {
-                            let mut out = Abandonable {
-                                inner: out,
-                                abandoned: &file.abandoned,
-                            };
-                            catalog.remote().download(&url, &mut out)
-                        });
-                        match downloaded {
-                            Ok(path) => path,
-                            Err(error) => {
-                                if !file.abandoned.load(Ordering::Relaxed) {
-                                    tracing::warn!(%error, %url, "cannot download a book file");
-                                }
-                                return;
+                let path = if let Some(path) = cache.path(&key) {
+                    path
+                } else {
+                    let downloaded = cache.put_with(&key, |out| {
+                        let mut out = Abandonable {
+                            inner: out,
+                            abandoned: &file.abandoned,
+                        };
+                        catalog.remote().download(&url, &mut out)
+                    });
+                    match downloaded {
+                        Ok(path) => path,
+                        Err(error) => {
+                            if !file.abandoned.load(Ordering::Relaxed) {
+                                tracing::warn!(%error, %url, "cannot download a book file");
                             }
+                            return;
                         }
                     }
                 };

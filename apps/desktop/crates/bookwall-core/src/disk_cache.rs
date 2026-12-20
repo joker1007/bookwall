@@ -1,6 +1,7 @@
 //! Downloaded pages, covers and books kept on disk, up to a size limit.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -11,6 +12,8 @@ use crate::server::ServerId;
 
 /// The share of its capacity a full cache frees at once: a tenth.
 const SHED_SHARE: u64 = 10;
+/// How files still being written are named; no entry's name starts with a dot.
+const UNFINISHED_PREFIX: &str = ".tmp";
 /// Longest file name component the cache writes, in bytes.
 const MAX_NAME: usize = 120;
 
@@ -72,7 +75,7 @@ fn file_name(name: &str) -> String {
         if plain || (byte == b'.' && !safe.is_empty()) {
             safe.push(char::from(byte));
         } else {
-            safe.push_str(&format!("%{byte:02x}"));
+            let _ = write!(safe, "%{byte:02x}");
         }
     }
     if safe.len() <= MAX_NAME {
@@ -171,6 +174,8 @@ pub struct DiskCache {
     root: PathBuf,
     capacity: u64,
     index: Mutex<Index>,
+    /// Deletes the directory with the cache, when it is a temporary one.
+    temporary: Option<tempfile::TempDir>,
 }
 
 impl DiskCache {
@@ -193,9 +198,22 @@ impl DiskCache {
             root: root.to_owned(),
             capacity,
             index: Mutex::new(index),
+            temporary: None,
         };
         let shed = cache.index().shed(capacity, Path::new(""));
         cache.delete(shed);
+        Ok(cache)
+    }
+
+    /// Opens a cache in a new temporary directory, which goes with the cache.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory cannot be created.
+    pub fn temporary(capacity: u64) -> io::Result<Self> {
+        let dir = tempfile::Builder::new().prefix("bookwall-").tempdir()?;
+        let mut cache = Self::open(dir.path(), capacity)?;
+        cache.temporary = Some(dir);
         Ok(cache)
     }
 
@@ -207,17 +225,15 @@ impl DiskCache {
     #[must_use]
     pub fn get(&self, key: &CacheKey) -> Option<Vec<u8>> {
         let path = self.path(key)?;
-        match fs::read(&path) {
-            Ok(bytes) => Some(bytes),
-            Err(_) => {
-                let mut index = self.index();
-                // It may have been written again since the read failed.
-                if !path.is_file() {
-                    index.remove(&key.relative_path());
-                }
-                None
-            }
+        if let Ok(bytes) = fs::read(&path) {
+            return Some(bytes);
         }
+        let mut index = self.index();
+        // It may have been written again since the read failed.
+        if !path.is_file() {
+            index.remove(&key.relative_path());
+        }
+        None
     }
 
     /// Whether `key` is kept, without counting this as a use.
@@ -266,7 +282,9 @@ impl DiskCache {
         let path = self.root.join(&relative);
         let dir = path.parent().unwrap_or(&self.root);
         fs::create_dir_all(dir)?;
-        let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+        let mut temporary = tempfile::Builder::new()
+            .prefix(UNFINISHED_PREFIX)
+            .tempfile_in(dir)?;
         write(temporary.as_file_mut())?;
         let size = temporary.as_file().metadata()?.len();
 
@@ -341,12 +359,19 @@ fn collect_files(root: &Path, dir: &Path, files: &mut Vec<FoundFile>) -> io::Res
         let metadata = entry.metadata()?;
         if metadata.is_dir() {
             collect_files(root, &path, files)?;
+        } else if is_unfinished(&entry.file_name()) {
+            // Left by a run that ended while it was writing the file.
+            let _ = fs::remove_file(&path);
         } else if let Ok(relative) = path.strip_prefix(root) {
             let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             files.push((relative.to_owned(), metadata.len(), modified));
         }
     }
     Ok(())
+}
+
+fn is_unfinished(name: &std::ffi::OsStr) -> bool {
+    name.to_string_lossy().starts_with(UNFINISHED_PREFIX)
 }
 
 #[cfg(test)]
@@ -483,5 +508,32 @@ mod tests {
         assert!(failed.is_err());
         assert_eq!(cache.get(&page(0)), None);
         assert_eq!(cache.size(), 0);
+    }
+
+    #[test]
+    fn files_left_unfinished_are_deleted_when_the_cache_opens() {
+        let dir = TempDir::new().expect("tempdir");
+        {
+            let cache = DiskCache::open(dir.path(), 100).expect("cache");
+            cache.put(&page(0), b"aaaa").expect("kept");
+        }
+        let book = dir.path().join(page(0).relative_path());
+        let unfinished = book.with_file_name(".tmpAbC123");
+        fs::write(&unfinished, b"half a book").expect("writable");
+
+        let cache = DiskCache::open(dir.path(), 100).expect("cache");
+        assert_eq!(cache.size(), 4);
+        assert!(!unfinished.exists());
+        assert_eq!(cache.get(&page(0)).as_deref(), Some(b"aaaa".as_slice()));
+    }
+
+    #[test]
+    fn a_temporary_cache_takes_its_directory_with_it() {
+        let cache = DiskCache::temporary(100).expect("cache");
+        cache.put(&page(0), b"aaaa").expect("kept");
+        let file = cache.path(&page(0)).expect("kept");
+        assert!(file.is_file());
+        drop(cache);
+        assert!(!file.exists());
     }
 }
