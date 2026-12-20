@@ -42,6 +42,9 @@ unwrap_used = "warn"
 dbg_macro = "warn"
 todo = "warn"
 
+[profile.dev.package."*"]
+debug = "line-tables-only"
+
 [profile.release]
 strip = true
 lto = "thin"
