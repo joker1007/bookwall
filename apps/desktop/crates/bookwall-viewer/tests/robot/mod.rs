@@ -532,6 +532,22 @@ pub struct LibraryRobot<'a> {
 }
 
 /// The first widget of type `W` in the tree under `widget`, `widget` included.
+fn find_named<W: IsA<gtk::Widget>>(widget: &gtk::Widget, name: &str) -> Option<W> {
+    if widget.widget_name() == name
+        && let Ok(found) = widget.clone().downcast::<W>()
+    {
+        return Some(found);
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        if let Some(found) = find_named(&current, name) {
+            return Some(found);
+        }
+        child = current.next_sibling();
+    }
+    None
+}
+
 fn find_widget<W: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<W> {
     if let Some(found) = widget.downcast_ref::<W>() {
         return Some(found.clone());
@@ -800,6 +816,119 @@ impl LibraryRobot<'_> {
             titles.len(),
             "the cells the grid shows"
         );
+        self
+    }
+
+    /// The grid of the feed on screen.
+    fn grid(&self) -> gtk::GridView {
+        self.app
+            .app
+            .with_library(|library| {
+                let root = library.widget().clone().upcast::<gtk::Widget>();
+                let navigation = find_widget::<adw::NavigationView>(&root)
+                    .expect("the library has a navigation view");
+                let page = navigation.visible_page().expect("a feed is shown");
+                find_widget::<gtk::GridView>(page.upcast_ref()).expect("the feed has a grid")
+            })
+            .expect("the library window is still open")
+    }
+
+    /// The position in the grid on screen of the entry called `title`.
+    fn grid_position(&self, title: &str) -> u32 {
+        let titles = self.matching_titles();
+        let position = titles.iter().position(|shown| shown == title);
+        let position = position.unwrap_or_else(|| panic!("no entry called {title} in {titles:?}"));
+        u32::try_from(position).expect("a grid position")
+    }
+
+    /// Selects the entries called `titles` in the grid on screen, and only them.
+    pub fn select(&self, titles: &[&str]) -> &Self {
+        let positions: Vec<u32> = titles
+            .iter()
+            .map(|title| self.grid_position(title))
+            .collect();
+        let selection = self
+            .grid()
+            .model()
+            .and_downcast::<gtk::MultiSelection>()
+            .expect("the grid selects many entries");
+        selection.unselect_all();
+        for position in positions {
+            selection.select_item(position, false);
+        }
+        settle();
+        self
+    }
+
+    /// Whether the details of the book selected are shown beside the feeds.
+    pub fn details_pane(&self) -> bool {
+        self.inspect(LibraryWindow::details_pane)
+    }
+
+    /// The details pane of the page on screen, while it is shown.
+    fn shown_pane(&self) -> Option<(gtk::Stack, gtk::Label)> {
+        self.app
+            .app
+            .with_library(|library| {
+                let root = library.widget().clone().upcast::<gtk::Widget>();
+                let navigation = find_widget::<adw::NavigationView>(&root)
+                    .expect("the library has a navigation view");
+                let page = navigation.visible_page().expect("a feed is shown");
+                let title = find_named::<gtk::Label>(page.upcast_ref(), "book-title")?;
+                let pane = title
+                    .ancestor(gtk::Stack::static_type())
+                    .and_downcast::<gtk::Stack>()?;
+                let split = pane
+                    .ancestor(adw::OverlaySplitView::static_type())
+                    .and_downcast::<adw::OverlaySplitView>();
+                if split.is_some_and(|split| !split.shows_sidebar()) {
+                    return None;
+                }
+                Some((pane, title))
+            })
+            .expect("the library window is still open")
+    }
+
+    /// What the details pane of the page on screen shows: `empty`, `many` or
+    /// `book`, or `None` while it is hidden.
+    pub fn pane_state(&self) -> Option<String> {
+        let (pane, _) = self.shown_pane()?;
+        pane.visible_child_name().map(|name| name.to_string())
+    }
+
+    /// The title of the book whose details the page on screen shows, if any.
+    pub fn pane_title(&self) -> Option<String> {
+        let (pane, title) = self.shown_pane()?;
+        (pane.visible_child_name().as_deref() == Some("book")).then(|| title.label().to_string())
+    }
+
+    /// The id of the book the page on top details, if it details one.
+    pub fn detailed_book(&self) -> Option<String> {
+        self.inspect(|library| {
+            let page = library.browsing()?.pages().last()?;
+            page.detail().map(|detail| detail.book.id.clone())
+        })
+    }
+
+    /// The titles of the entries selected in the feed on top.
+    pub fn selected_titles(&self) -> Vec<String> {
+        self.inspect(|library| {
+            let browsing = library.browsing().expect("a catalog is open");
+            let page = browsing.pages().last().expect("a feed is open");
+            let feed = page.feed().expect("a feed is loaded");
+            let selected = page.selected().iter();
+            selected
+                .map(|&entry| feed.entries[entry].title().to_owned())
+                .collect()
+        })
+    }
+
+    /// Activates the entry called `title` in the grid on screen, as a double
+    /// click or Enter does.
+    pub fn activate(&self, title: &str) -> &Self {
+        let position = self.grid_position(title);
+        self.grid().emit_by_name::<()>("activate", &[&position]);
+        settle();
         self
     }
 

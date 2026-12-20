@@ -90,7 +90,7 @@ pub struct Cover {
 pub struct Book {
     pub title: String,
     pub id: String,
-    pub authors: Vec<String>,
+    pub authors: Vec<Author>,
     pub tags: Vec<String>,
     pub summary: Option<String>,
     pub language: Option<String>,
@@ -124,6 +124,23 @@ impl Book {
     #[must_use]
     pub fn is_readable(&self) -> bool {
         self.pages.is_some() || (self.is_epub() && self.acquisition.is_some())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Author {
+    pub name: String,
+    /// The feed of the author's books, when the server gives one.
+    pub href: Option<String>,
+}
+
+impl Author {
+    #[must_use]
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            href: None,
+        }
     }
 }
 

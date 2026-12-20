@@ -408,7 +408,7 @@ pub fn searchable_text(entry: &Entry) -> String {
     match entry {
         Entry::Book(book) => {
             add(&book.title);
-            book.authors.iter().for_each(|author| add(author));
+            book.authors.iter().for_each(|author| add(&author.name));
             book.tags.iter().for_each(|tag| add(tag));
         }
         Entry::Navigation(navigation) => {
@@ -444,8 +444,8 @@ pub fn arrange(feed: &Feed, order: SortOrder) -> Vec<usize> {
         SortOrder::Author => books.sort_by(|&a, &b| {
             let (a, b) = (book(a), book(b));
             let authors = missing_last(
-                a.authors.first().map(String::as_str),
-                b.authors.first().map(String::as_str),
+                a.authors.first().map(|author| author.name.as_str()),
+                b.authors.first().map(|author| author.name.as_str()),
             );
             authors.then_with(|| by_title(a, b))
         }),
@@ -471,14 +471,14 @@ fn missing_last(a: Option<&str>, b: Option<&str>) -> Ordering {
 
 #[cfg(test)]
 mod tests {
-    use crate::opds::{Navigation, PageStream};
+    use crate::opds::{Author, Navigation, PageStream};
 
     use super::*;
 
     fn book(title: &str, author: Option<&str>, added: &str) -> Entry {
         Entry::Book(Book {
             title: title.to_owned(),
-            authors: author.into_iter().map(str::to_owned).collect(),
+            authors: author.into_iter().map(Author::named).collect(),
             added: Some(added.to_owned()),
             pages: Some(PageStream::new("/p/{pageNumber}".to_owned(), 1)),
             ..Book::default()
@@ -510,7 +510,7 @@ mod tests {
     fn a_filter_lets_through_entries_holding_every_word_in_any_case() {
         let comic = Entry::Book(Book {
             title: "Night Comic 3".to_owned(),
-            authors: vec!["Baker".to_owned()],
+            authors: vec![Author::named("Baker")],
             tags: vec!["SF".to_owned()],
             ..Book::default()
         });

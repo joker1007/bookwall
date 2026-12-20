@@ -4,6 +4,7 @@ mod feed;
 mod parse;
 
 pub use feed::{
-    Acquisition, Book, Cover, Entry, Facet, Feed, FeedLinks, Navigation, PageStream, SeriesLink,
+    Acquisition, Author, Book, Cover, Entry, Facet, Feed, FeedLinks, Navigation, PageStream,
+    SeriesLink,
 };
 pub use parse::ParseFeedError;

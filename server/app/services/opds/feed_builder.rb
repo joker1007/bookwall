@@ -88,7 +88,12 @@ module Opds
             xml.updated book.updated_at.iso8601
             # Atom published = library registration time, used by clients to sort by added date.
             xml.published book.added_at.iso8601 if book.added_at
-            book.authors.each { |a| xml.author { xml.name a.name } }
+            book.authors.each do |a|
+              xml.author do
+                xml.name a.name
+                xml.uri helpers.opds_author_path(author_id: a.id)
+              end
+            end
             xml["dc"].language(book_language(book)) if book_language(book)
             # Some OPDS clients inspect dc:format/atom:content for format, not just the link @type.
             xml["dc"].format_(download_mime(book))

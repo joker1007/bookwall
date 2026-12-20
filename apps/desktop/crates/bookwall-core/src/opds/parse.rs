@@ -5,7 +5,7 @@ use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::{BytesStart, Event};
 
 use super::feed::{
-    Acquisition, Book, Cover, Entry, Facet, Feed, Navigation, PageStream, SeriesLink,
+    Acquisition, Author, Book, Cover, Entry, Facet, Feed, Navigation, PageStream, SeriesLink,
 };
 
 const ACQUISITION_REL: &str = "http://opds-spec.org/acquisition";
@@ -198,13 +198,16 @@ fn read_entry(reader: &mut Reader<&[u8]>) -> Result<Option<Entry>, ParseFeedErro
     }
 }
 
-fn read_author(reader: &mut Reader<&[u8]>) -> Result<Option<String>, ParseFeedError> {
-    let mut name = None;
+fn read_author(reader: &mut Reader<&[u8]>) -> Result<Option<Author>, ParseFeedError> {
+    let (mut name, mut href) = (None, None);
     loop {
         match reader.read_event()? {
-            Event::Start(start) if local(&start) == "name" => name = non_empty(read_text(reader)?),
-            Event::Start(_) => skip(reader)?,
-            Event::End(_) | Event::Eof => return Ok(name),
+            Event::Start(start) => match local(&start) {
+                "name" => name = non_empty(read_text(reader)?),
+                "uri" => href = non_empty(read_text(reader)?),
+                _ => skip(reader)?,
+            },
+            Event::End(_) | Event::Eof => return Ok(name.map(|name| Author { name, href })),
             _ => {}
         }
     }
@@ -420,7 +423,16 @@ mod tests {
         };
         assert_eq!(comic.title, "Volume 2");
         assert_eq!(comic.numeric_id(), Some(42));
-        assert_eq!(comic.authors, ["First Author", "Second"]);
+        assert_eq!(
+            comic.authors,
+            [
+                Author {
+                    name: "First Author".to_owned(),
+                    href: Some("x".to_owned()),
+                },
+                Author::named("Second"),
+            ]
+        );
         assert_eq!(comic.tags, ["manga", "sf"]);
         assert_eq!(comic.summary.as_deref(), Some("CBZ · 200 pages"));
         assert_eq!(comic.added.as_deref(), Some("2026-01-01T00:00:00Z"));
