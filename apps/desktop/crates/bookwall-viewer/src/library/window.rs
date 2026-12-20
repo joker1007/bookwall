@@ -115,6 +115,15 @@ pub enum LibraryOutput {
     NoNextBook(RemoteBook),
 }
 
+/// What the feed of a book's series lists after the book.
+#[derive(Debug)]
+pub enum VolumeAfter {
+    /// The feed does not list the book.
+    Unlisted,
+    Last,
+    Next(Box<Book>),
+}
+
 #[derive(Debug)]
 pub enum LibraryCommand {
     Probed {
@@ -150,6 +159,11 @@ pub enum LibraryCommand {
     },
     /// Something the user asked of the server was done, or failed.
     Acted(String),
+    SeriesNext {
+        after: RemoteBook,
+        series: url::Url,
+        next: Result<VolumeAfter, String>,
+    },
     Collections(Result<Vec<Collection>, String>),
     ProgressLoaded {
         page: u64,
@@ -976,6 +990,11 @@ impl Component for LibraryWindow {
                 }
             },
             LibraryCommand::Acted(notice) => self.notices.push(notice),
+            LibraryCommand::SeriesNext {
+                after,
+                series,
+                next,
+            } => self.series_next(after, &series, next, &sender),
             LibraryCommand::ProgressLoaded {
                 page,
                 round,
@@ -1203,6 +1222,17 @@ fn section_heading(title: &str) -> gtk::Label {
 }
 
 /// Row titles are Pango markup.
+/// `None` when `books` does not list the book `id`, else the first readable
+/// book after it, if any.
+fn readable_after<'a>(
+    books: impl IntoIterator<Item = &'a Book>,
+    id: &str,
+) -> Option<Option<&'a Book>> {
+    let mut books = books.into_iter();
+    books.find(|listed| listed.id == id)?;
+    Some(books.find(|listed| listed.is_readable()))
+}
+
 fn glib_escape(text: &str) -> String {
     gtk::glib::markup_escape_text(text).to_string()
 }
@@ -1391,6 +1421,7 @@ impl LibraryWindow {
                 server: browsing.server.id,
                 id: book.id.clone(),
                 title: book.title.clone(),
+                series: (book.series.as_ref()).and_then(|series| feed_url.join(&series.href).ok()),
             },
             sync: ProgressSync::for_book(Arc::clone(&catalog), &browsing.server, &book),
             replaces,
@@ -1458,21 +1489,76 @@ impl LibraryWindow {
         }
     }
 
+    /// The connection to the server of `book`, while its catalog is browsed.
+    fn catalog_of(&self, book: &RemoteBook) -> Option<Arc<Catalog>> {
+        let browsing = self.browsing.as_ref()?;
+        (browsing.server.id == book.server)
+            .then(|| browsing.catalog.clone())
+            .flatten()
+    }
+
+    /// Opens the volume that follows `book` in its series, or else the book
+    /// that follows it in the feed it is found in.
+    fn open_after(&mut self, book: RemoteBook, sender: &ComponentSender<Self>) {
+        let series = book.series.clone();
+        let (Some(series), Some(catalog)) = (series, self.catalog_of(&book)) else {
+            self.open_after_in_feeds(book, sender);
+            return;
+        };
+        sender.spawn_oneshot_command(move || {
+            let next = catalog
+                .feed(&series)
+                .map(|feed| match readable_after(feed.books(), &book.id) {
+                    None => VolumeAfter::Unlisted,
+                    Some(None) => VolumeAfter::Last,
+                    Some(Some(next)) => VolumeAfter::Next(Box::new(next.clone())),
+                })
+                .map_err(|error| describe_remote(&error));
+            LibraryCommand::SeriesNext {
+                after: book,
+                series,
+                next,
+            }
+        });
+    }
+
+    fn series_next(
+        &mut self,
+        after: RemoteBook,
+        series: &url::Url,
+        next: Result<VolumeAfter, String>,
+        sender: &ComponentSender<Self>,
+    ) {
+        match next {
+            Ok(VolumeAfter::Next(next)) if self.catalog_of(&after).is_some() => {
+                self.open_book(series, *next, Some(after), sender);
+            }
+            Ok(VolumeAfter::Next(_) | VolumeAfter::Last) => {
+                // The application outlives its library window.
+                let _ = sender.output(LibraryOutput::NoNextBook(after));
+            }
+            Ok(VolumeAfter::Unlisted) => self.open_after_in_feeds(after, sender),
+            Err(reason) => {
+                tracing::warn!(reason, %series, "cannot fetch the series of a book");
+                self.open_after_in_feeds(after, sender);
+            }
+        }
+    }
+
     /// Opens the book that follows `book` in the feed it is found in, looking
     /// from the feed on top down to the root.
-    fn open_after(&mut self, book: RemoteBook, sender: &ComponentSender<Self>) {
+    fn open_after_in_feeds(&mut self, book: RemoteBook, sender: &ComponentSender<Self>) {
         let next = self.browsing.as_ref().and_then(|browsing| {
             if browsing.server.id != book.server {
                 return None;
             }
             browsing.pages.iter().rev().find_map(|page| {
                 let entries = page.entries();
-                let mut books = entries.iter().filter_map(|(_, entry)| match entry {
+                let books = entries.iter().filter_map(|(_, entry)| match entry {
                     Entry::Book(listed) => Some(listed),
                     Entry::Navigation(_) => None,
                 });
-                books.find(|listed| listed.id == book.id)?;
-                let next = books.find(|listed| listed.is_readable())?;
+                let next = readable_after(books, &book.id)??;
                 Some((page.url.clone(), next.clone()))
             })
         });

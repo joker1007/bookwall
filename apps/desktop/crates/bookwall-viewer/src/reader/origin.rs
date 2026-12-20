@@ -19,6 +19,8 @@ pub struct RemoteBook {
     /// The id the catalog gives the book.
     pub id: String,
     pub title: String,
+    /// The feed of the book's series, listing it in volume order.
+    pub series: Option<url::Url>,
 }
 
 /// A book of a server's catalog, ready to be read.
