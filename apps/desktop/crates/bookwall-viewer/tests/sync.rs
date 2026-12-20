@@ -39,6 +39,25 @@ const COLLECTIONS: &str = r#"<title>Collections</title><id>urn:bookwall:collecti
 const NOVEL_PROGRESS: &str =
     r#"{"current_page":0,"last_read_at":null,"epub_cfi":"epubcfi(/6/4)","progress_fraction":0.4}"#;
 
+const SERIES_RECENT: &str = r#"<title>Recent</title><id>urn:bookwall:recent</id>
+<entry><title>Vol 1</title><id>urn:bookwall:book:1</id>
+  <link rel="related" href="/opds/series/7" title="Saga"/>
+  <pse:link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/1/pages/{pageNumber}"
+            pse:count="2"/></entry>
+<entry><title>Other</title><id>urn:bookwall:book:5</id>
+  <pse:link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/5/pages/{pageNumber}"
+            pse:count="1"/></entry>"#;
+
+const SERIES: &str = r#"<title>Saga</title><id>urn:bookwall:series:7</id>
+<entry><title>Vol 1</title><id>urn:bookwall:book:1</id>
+  <link rel="related" href="/opds/series/7" title="Saga"/>
+  <pse:link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/1/pages/{pageNumber}"
+            pse:count="2"/></entry>
+<entry><title>Vol 2</title><id>urn:bookwall:book:6</id>
+  <link rel="related" href="/opds/series/7" title="Saga"/>
+  <pse:link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/6/pages/{pageNumber}"
+            pse:count="1"/></entry>"#;
+
 fn feed(body: &str) -> Response {
     Response::feed(&format!("{HEAD}{body}</feed>"))
 }
@@ -65,6 +84,25 @@ fn library_server() -> TestServer {
             _ => Response::status(404),
         },
     )
+}
+
+/// A feed whose first book is a volume of a series listed apart.
+fn series_server() -> TestServer {
+    TestServer::http(|request| match request.target.as_str() {
+        "/opds" => feed(ROOT),
+        "/opds/recent" => feed(SERIES_RECENT),
+        "/opds/series/7" => feed(SERIES),
+        target => {
+            let page = target
+                .strip_prefix("/opds/books/")
+                .and_then(|rest| rest.split_once("/pages/"))
+                .and_then(|(_, page)| page.parse().ok());
+            page.map_or_else(
+                || Response::status(404),
+                |page| Response::new("image/png", fixtures::page_png(page)),
+            )
+        }
+    })
 }
 
 /// The JSON documents sent to `target` with `method`, oldest first.
@@ -199,6 +237,30 @@ fn going_on_past_the_end_opens_the_next_book_of_the_feed() {
         let notices = reader.await_notices(2);
         assert_eq!(notices[1], "次の本はありません");
         app.assert_reader_count(1);
+    });
+}
+
+#[test]
+fn going_on_past_the_end_opens_the_next_volume_of_the_series() {
+    AppRobot::run(|app| {
+        let (cwd, server) = (TempDir::new().expect("tempdir"), series_server());
+        app.launch(cwd.path(), &[]);
+        let library = browse(app, &server);
+        library.open("Vol 1");
+        let reader = app.await_reading("Vol 1");
+        reader.assert_page(0, 2);
+        next(&reader);
+        next(&reader);
+        next(&reader);
+
+        // The feed lists another book next, but the series goes on with this one.
+        let reader = app.await_reading("Vol 2");
+        app.assert_reader_count(1);
+        next(&reader);
+        next(&reader);
+        let notices = reader.await_notices(2);
+        assert_eq!(notices[1], "次の本はありません");
+        app.await_reading("Vol 2");
     });
 }
 

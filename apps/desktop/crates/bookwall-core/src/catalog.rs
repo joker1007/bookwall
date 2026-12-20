@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::disk_cache::{CacheKey, DiskCache};
 use crate::natural_order;
-use crate::opds::{Acquisition, Book, Entry, Feed};
+use crate::opds::{Acquisition, Book, Entry, Feed, SeriesLink};
 use crate::remote::{Remote, RemoteError, Revalidated, Verb};
 use crate::server::ServerId;
 use crate::source::RemotePageSource;
@@ -339,13 +339,21 @@ pub enum SortOrder {
     #[default]
     Catalog,
     Title,
+    /// By series name, then by title within a series; books in no series last.
+    Series,
     Author,
     /// By when they were added to the library, newest first.
     Newest,
 }
 
 impl SortOrder {
-    pub const ALL: [Self; 4] = [Self::Catalog, Self::Title, Self::Author, Self::Newest];
+    pub const ALL: [Self; 5] = [
+        Self::Catalog,
+        Self::Title,
+        Self::Series,
+        Self::Author,
+        Self::Newest,
+    ];
 }
 
 /// Narrows a feed's entries to those whose text holds every word of a query,
@@ -426,14 +434,19 @@ pub fn arrange(feed: &Feed, order: SortOrder) -> Vec<usize> {
     match order {
         SortOrder::Catalog => {}
         SortOrder::Title => books.sort_by(|&a, &b| by_title(book(a), book(b))),
+        SortOrder::Series => books.sort_by(|&a, &b| {
+            let (a, b) = (book(a), book(b));
+            let (a_series, b_series) = (a.series.as_ref(), b.series.as_ref());
+            missing_last(a_series.map(series_name), b_series.map(series_name))
+                .then_with(|| missing_last(a_series.map(|s| &*s.href), b_series.map(|s| &*s.href)))
+                .then_with(|| by_title(a, b))
+        }),
         SortOrder::Author => books.sort_by(|&a, &b| {
             let (a, b) = (book(a), book(b));
-            let authors = match (a.authors.first(), b.authors.first()) {
-                (Some(a), Some(b)) => natural_order::compare(a, b),
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
-            };
+            let authors = missing_last(
+                a.authors.first().map(String::as_str),
+                b.authors.first().map(String::as_str),
+            );
             authors.then_with(|| by_title(a, b))
         }),
         // ISO 8601 timestamps of one server compare as text.
@@ -441,6 +454,19 @@ pub fn arrange(feed: &Feed, order: SortOrder) -> Vec<usize> {
     }
     arranged.extend(books);
     arranged
+}
+
+fn series_name(series: &SeriesLink) -> &str {
+    series.name.as_deref().unwrap_or(&series.href)
+}
+
+fn missing_last(a: Option<&str>, b: Option<&str>) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => natural_order::compare(a, b),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
 }
 
 #[cfg(test)]
@@ -456,6 +482,19 @@ mod tests {
             added: Some(added.to_owned()),
             pages: Some(PageStream::new("/p/{pageNumber}".to_owned(), 1)),
             ..Book::default()
+        })
+    }
+
+    fn in_series(entry: Entry, series: &str) -> Entry {
+        let Entry::Book(book) = entry else {
+            unreachable!("a book is given")
+        };
+        Entry::Book(Book {
+            series: Some(SeriesLink {
+                href: format!("/opds/series/{series}"),
+                name: Some(series.to_owned()),
+            }),
+            ..book
         })
     }
 
@@ -531,6 +570,28 @@ mod tests {
         assert_eq!(
             titles(&feed, SortOrder::Newest),
             ["Series", "Vol 2", "Another", "Vol 10", "Vol 1"]
+        );
+    }
+
+    #[test]
+    fn books_are_sorted_by_series_then_title_with_books_in_no_series_last() {
+        let added = "2026-01-01T00:00:00Z";
+        let feed = Feed {
+            entries: vec![
+                book("Loose", None, added),
+                in_series(book("Beta 10", None, added), "Beta"),
+                in_series(book("Alpha 2", None, added), "Alpha"),
+                book("Another", None, added),
+                in_series(book("Beta 9", None, added), "Beta"),
+                in_series(book("Alpha 1", None, added), "Alpha"),
+            ],
+            ..Feed::default()
+        };
+        assert_eq!(
+            titles(&feed, SortOrder::Series),
+            [
+                "Alpha 1", "Alpha 2", "Beta 9", "Beta 10", "Another", "Loose"
+            ]
         );
     }
 }

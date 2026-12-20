@@ -122,6 +122,7 @@ fn sort_label(order: SortOrder) -> &'static str {
     match order {
         SortOrder::Catalog => "サーバーの順",
         SortOrder::Title => "タイトル順",
+        SortOrder::Series => "シリーズ順",
         SortOrder::Author => "著者順",
         SortOrder::Newest => "追加が新しい順",
     }

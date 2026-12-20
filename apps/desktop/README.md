@@ -63,7 +63,7 @@ Opening a registered server browses its catalog, in a grid or a list, with a sid
 
 Reading positions (the page, or the CFI of an EPUB) sync with a Bookwall server. A book resumes from wherever it was read furthest, on this machine or on the server, and the position is sent to the server as you read. Right-clicking a book adds it to the favorites or to a collection.
 
-Going on past the last page opens the next book: the next one in the feed's order for a server's book, the next one in the same directory for a local book.
+Going on past the last page opens the next book: the next volume of its series for a server's book in a series, the next one in the feed's order for another server's book, the next one in the same directory for a local book.
 
 ## Where data is kept
 
