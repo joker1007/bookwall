@@ -83,7 +83,8 @@ fn cards(page: &FeedPage) -> Vec<Card> {
         Entry::Book(book) => {
             let mut details = Vec::new();
             if !book.authors.is_empty() {
-                details.push(book.authors.join(", "));
+                let names: Vec<&str> = book.authors.iter().map(|a| a.name.as_str()).collect();
+                details.push(names.join(", "));
             }
             if !book.tags.is_empty() {
                 details.push(book.tags.join(" · "));

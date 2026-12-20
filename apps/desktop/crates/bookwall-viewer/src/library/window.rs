@@ -1221,7 +1221,6 @@ fn section_heading(title: &str) -> gtk::Label {
         .build()
 }
 
-/// Row titles are Pango markup.
 /// `None` when `books` does not list the book `id`, else the first readable
 /// book after it, if any.
 fn readable_after<'a>(
@@ -1233,6 +1232,7 @@ fn readable_after<'a>(
     Some(books.find(|listed| listed.is_readable()))
 }
 
+/// Row titles are Pango markup.
 fn glib_escape(text: &str) -> String {
     gtk::glib::markup_escape_text(text).to_string()
 }

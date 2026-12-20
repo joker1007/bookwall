@@ -79,6 +79,18 @@ RSpec.describe "Opds::Feeds", type: :request do
       expect(link).to be_nil
     end
 
+    it "links each author to the author's books feed through atom:uri" do
+      adams = create(:author, name: "Adams")
+      book = create(:book, library: library)
+      book.authors << adams
+
+      get "/opds/recent", headers: {"Authorization" => auth_header}
+
+      author = Nokogiri::XML(response.body).at_xpath("//atom:entry/atom:author", "atom" => ATOM_NS)
+      expect(author.at_xpath("atom:name", "atom" => ATOM_NS).text).to eq("Adams")
+      expect(author.at_xpath("atom:uri", "atom" => ATOM_NS).text).to eq("/opds/authors/#{adams.id}")
+    end
+
     it "emits atom:published (added_at) for sorting by registration date" do
       create(:book, library: library, added_at: Time.utc(2026, 5, 20, 9, 0, 0))
       get "/opds/recent", headers: {"Authorization" => auth_header}
