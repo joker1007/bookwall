@@ -55,6 +55,8 @@ bookwall-viewer scans/                   # open the images of a directory as pag
 
 When an instance is already running, new windows open in that process.
 
+EPUBs can be read with another color scheme, font, text size or writing direction. The preferences (Ctrl+,) set the reader settings books start with and how EPUB text is shown.
+
 ## Servers
 
 OPDS servers are registered from the library window. Basic authentication and API tokens (Bearer) are supported, and self-signed certificates can be allowed per server. The allowance and the credentials apply only to that server's host and port, never to other hosts a feed links to. A server can be set to connect automatically, which opens its catalog when the library starts.

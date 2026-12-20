@@ -30,7 +30,8 @@ export function themeCss(theme) {
   }
 }
 
-// settings: { fontSize: number (percent), theme: string, writingMode: "auto"|"vertical"|"horizontal" }
+// settings: { fontSize: number (percent), theme: string, writingMode: "auto"|"vertical"|"horizontal",
+//             fontFamily?: string (a CSS font-family value; absent keeps the book's) }
 export function buildBookStyles(settings) {
   const fontSize = settings.fontSize ?? 100;
   const theme = settings.theme ?? "light";
@@ -42,10 +43,14 @@ export function buildBookStyles(settings) {
       : writingMode === "horizontal"
         ? `html, body { writing-mode: horizontal-tb !important; }`
         : "";
+  const font = settings.fontFamily
+    ? `html, body, body * { font-family: ${settings.fontFamily} !important; }`
+    : "";
   return [
     themeCss(theme),
     `html, body { font-size: ${fontSize}% !important; }`,
     writing,
+    font,
   ]
     .filter(Boolean)
     .join("\n");

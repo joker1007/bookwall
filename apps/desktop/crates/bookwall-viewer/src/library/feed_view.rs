@@ -372,6 +372,7 @@ impl FeedView {
         let header = adw::HeaderBar::new();
         header.pack_start(&sidebar);
         header.pack_start(&cache_usage);
+        header.pack_end(&crate::reader::preferences_button());
         header.pack_end(&crate::shortcuts::shortcuts_button());
         if page.detail().is_none() {
             header.pack_end(

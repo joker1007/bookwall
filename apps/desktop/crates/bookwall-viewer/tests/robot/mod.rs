@@ -21,7 +21,9 @@ use bookwall_viewer::input_settings::InputSettings;
 use bookwall_viewer::library::{
     Connection, Editor, FeedState, Layout, LibraryInput, LibraryWindow, PickerState, ServerForm,
 };
-use bookwall_viewer::reader::{BookOrigin, ReaderInput, ReaderWindow, SettingChange};
+use bookwall_viewer::reader::{
+    BookOrigin, Preferences, PreferencesInput, ReaderInput, ReaderWindow, SettingChange,
+};
 use clap::Parser;
 use relm4::adw::prelude::*;
 use relm4::gtk::{gio, glib};
@@ -209,6 +211,18 @@ impl AppRobot {
         self
     }
 
+    /// Opens the preferences, as their action does.
+    pub fn preferences(&self) -> PreferencesRobot {
+        self.activate("preferences");
+        assert!(
+            self.app.with_preferences(|_| ()).is_some(),
+            "the preferences are open"
+        );
+        PreferencesRobot {
+            app: self.app.clone(),
+        }
+    }
+
     pub fn reader(&self, index: usize) -> ReaderRobot {
         let window = self.app.with_readers(|readers| {
             let reader = readers
@@ -220,6 +234,43 @@ impl AppRobot {
             app: self.app.clone(),
             window,
         }
+    }
+}
+
+/// Drives the preferences dialog.
+pub struct PreferencesRobot {
+    app: App,
+}
+
+impl PreferencesRobot {
+    pub fn send(&self, input: PreferencesInput) -> &Self {
+        self.app
+            .with_preferences(|preferences| preferences.emit(input))
+            .expect("the preferences are open");
+        settle();
+        self
+    }
+
+    fn inspect<R>(&self, inspect: impl FnOnce(&Preferences) -> R) -> R {
+        self.app
+            .with_preferences(|preferences| inspect(&preferences.model()))
+            .expect("the preferences are open")
+    }
+
+    pub fn book_defaults(&self) -> BookSettings {
+        self.inspect(Preferences::book_defaults)
+    }
+
+    /// What the row that picks the font of EPUB text shows as picked.
+    pub fn font_label(&self) -> String {
+        self.app
+            .with_preferences(|preferences| preferences.widgets().font_label())
+            .expect("the preferences are open")
+            .expect("a font is picked")
+    }
+
+    pub fn epub(&self) -> EpubSettings {
+        self.inspect(|preferences| preferences.epub().clone())
     }
 }
 
@@ -392,7 +443,7 @@ impl ReaderRobot {
     pub fn assert_epub_settings(&self, settings: EpubSettings) -> &Self {
         let actual = self.inspect(|reader| {
             let epub = reader.epub().expect("the book is an EPUB");
-            epub.session().settings()
+            epub.session().settings().clone()
         });
         assert_eq!(actual, settings, "EPUB settings");
         self

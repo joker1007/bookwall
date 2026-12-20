@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::epub::{EpubPosition, EpubSettings, FontSize};
+use crate::epub::{EpubFont, EpubPosition, EpubSettings, FontSize};
 use crate::reader::BookSettings;
 use crate::server::{Auth, CertificatePolicy, Server, ServerId, ServerProfile};
 
@@ -49,6 +49,11 @@ const INSTALLATION_ID: &str = "installation_id";
 const EPUB_THEME: &str = "epub.theme";
 const EPUB_FONT_SIZE: &str = "epub.font_size";
 const EPUB_WRITING_MODE: &str = "epub.writing_mode";
+const EPUB_FONT: &str = "epub.font";
+const READER_DIRECTION: &str = "reader.direction";
+const READER_SPREAD_MODE: &str = "reader.spread_mode";
+const READER_FIT_MODE: &str = "reader.fit_mode";
+const READER_WIDE_SINGLE: &str = "reader.wide_single";
 const AUTO_CONNECT: &str = "library.auto_connect";
 
 /// Identifies a book across sessions.
@@ -266,6 +271,7 @@ impl Store {
         let theme = self.setting(EPUB_THEME)?;
         let font_size = self.setting(EPUB_FONT_SIZE)?;
         let writing_mode = self.setting(EPUB_WRITING_MODE)?;
+        let font = self.setting(EPUB_FONT)?;
         Ok(EpubSettings {
             theme: theme
                 .and_then(|name| name.parse().ok())
@@ -276,25 +282,75 @@ impl Store {
             writing_mode: writing_mode
                 .and_then(|name| name.parse().ok())
                 .unwrap_or(defaults.writing_mode),
+            font: font.map_or(defaults.font, |name| EpubFont::from(name.as_str())),
         })
     }
 
     /// # Errors
     ///
     /// Fails when the database cannot be written.
-    pub fn save_epub_settings(&self, settings: EpubSettings) -> Result<(), StoreError> {
+    pub fn save_epub_settings(&self, settings: &EpubSettings) -> Result<(), StoreError> {
         let font_size = settings.font_size.percent().to_string();
-        for (key, value) in [
+        let font = settings.font.stored_name();
+        self.save_settings(&[
             (EPUB_THEME, settings.theme.as_str()),
             (EPUB_FONT_SIZE, font_size.as_str()),
             (EPUB_WRITING_MODE, settings.writing_mode.as_str()),
-        ] {
-            self.connection.execute(
+            (EPUB_FONT, font.as_ref()),
+        ])
+    }
+
+    /// The settings a book that was never read starts with. Values that were
+    /// never saved, or that this version does not know, are the defaults.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read.
+    pub fn default_book_settings(&self) -> Result<BookSettings, StoreError> {
+        let defaults = BookSettings::default();
+        let direction = self.setting(READER_DIRECTION)?;
+        let spread_mode = self.setting(READER_SPREAD_MODE)?;
+        let fit_mode = self.setting(READER_FIT_MODE)?;
+        let wide_single = self.setting(READER_WIDE_SINGLE)?;
+        Ok(BookSettings {
+            direction: direction
+                .and_then(|name| name.parse().ok())
+                .unwrap_or(defaults.direction),
+            spread_mode: spread_mode
+                .and_then(|name| name.parse().ok())
+                .unwrap_or(defaults.spread_mode),
+            fit_mode: fit_mode
+                .and_then(|name| name.parse().ok())
+                .unwrap_or(defaults.fit_mode),
+            wide_single: wide_single
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(defaults.wide_single),
+        })
+    }
+
+    /// # Errors
+    ///
+    /// Fails when the database cannot be written.
+    pub fn save_default_book_settings(&self, settings: BookSettings) -> Result<(), StoreError> {
+        let wide_single = settings.wide_single.to_string();
+        self.save_settings(&[
+            (READER_DIRECTION, settings.direction.as_str()),
+            (READER_SPREAD_MODE, settings.spread_mode.as_str()),
+            (READER_FIT_MODE, settings.fit_mode.as_str()),
+            (READER_WIDE_SINGLE, wide_single.as_str()),
+        ])
+    }
+
+    fn save_settings(&self, values: &[(&str, &str)]) -> Result<(), StoreError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        for (key, value) in values {
+            transaction.execute(
                 "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value",
                 [key, value],
             )?;
         }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -617,9 +673,30 @@ mod tests {
             theme: EpubTheme::Dark,
             font_size: FontSize::new(140),
             writing_mode: WritingMode::Vertical,
+            font: EpubFont::Family("IPAexMincho".to_owned()),
         };
-        store.save_epub_settings(chosen).expect("writable");
+        store.save_epub_settings(&chosen).expect("writable");
         assert_eq!(store.epub_settings().expect("readable"), chosen);
+    }
+
+    #[test]
+    fn default_book_settings_default_until_saved() {
+        use crate::reader::{FitMode, ReadingDirection, SpreadMode};
+
+        let store = Store::in_memory().expect("in-memory store");
+        assert_eq!(
+            store.default_book_settings().expect("readable"),
+            BookSettings::default()
+        );
+
+        let chosen = BookSettings {
+            direction: ReadingDirection::Ltr,
+            spread_mode: SpreadMode::Auto,
+            fit_mode: FitMode::Height,
+            wide_single: true,
+        };
+        store.save_default_book_settings(chosen).expect("writable");
+        assert_eq!(store.default_book_settings().expect("readable"), chosen);
     }
 
     #[test]

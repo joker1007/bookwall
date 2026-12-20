@@ -2,11 +2,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bookwall_core::book::OpenBook;
-use bookwall_core::epub::{EpubEvent, EpubPosition};
+use bookwall_core::epub::{EpubEvent, EpubPosition, EpubSettings};
 use bookwall_core::pdf::TocEntry;
 use bookwall_core::reader::{
-    ClickZone, FitMode, Outcome, Placement, ReaderAction, ReaderSession, ReadingDirection, Side,
-    Size, SpreadMode, StepSize,
+    BookSettings, ClickZone, FitMode, Outcome, Placement, ReaderAction, ReaderSession,
+    ReadingDirection, Side, Size, SpreadMode, StepSize,
 };
 use bookwall_core::store::Store;
 use bookwall_core::sync::ProgressPusher;
@@ -52,10 +52,12 @@ pub struct ReaderInit {
 }
 
 /// What a reader asks the application to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReaderOutput {
     /// Go on to the book after this one.
     NextBook,
+    /// The EPUB settings, which every book shares, were changed here.
+    EpubSettingsChanged(EpubSettings),
 }
 
 #[derive(Debug)]
@@ -122,6 +124,8 @@ pub enum ReaderInput {
     /// Jump to a point of an EPUB, from 0 to 1.
     Seek(f64),
     ChangeEpubSetting(EpubSettingChange),
+    /// The EPUB settings were changed elsewhere, and saved there.
+    ApplyEpubSettings(EpubSettings),
     /// Give the click zone on a side an action, for every window. Sides are
     /// those of left-to-right reading.
     AssignClickZone(Side, ReaderAction),
@@ -365,7 +369,15 @@ impl Component for ReaderWindow {
                 let here = saved.map(|saved| saved.current_page);
                 let resumed = here.into_iter().chain(init.server_page).max();
                 let start = init.start_page.or(start_page).or(resumed).unwrap_or(0);
-                let settings = saved.map(|saved| saved.settings).unwrap_or_default();
+                let settings = saved.map_or_else(
+                    || {
+                        init.store.default_book_settings().unwrap_or_else(|error| {
+                            tracing::warn!(%error, "cannot read the default reader settings");
+                            BookSettings::default()
+                        })
+                    },
+                    |saved| saved.settings,
+                );
                 let session = ReaderSession::new(source.page_count(), start, settings);
                 let saver = page_saver(init.store, key, init.sync);
                 window.connect_close_request({
@@ -523,6 +535,10 @@ impl Component for ReaderWindow {
             input => {
                 let (moved, past_end) = if let Some(epub) = &mut self.epub {
                     let outcome = epub.update(input, self.input.click_zones());
+                    if outcome.settings_changed {
+                        let settings = epub.session().settings().clone();
+                        let _ = sender.output(ReaderOutput::EpubSettingsChanged(settings));
+                    }
                     if outcome.toggle_menu {
                         self.menu_visible = !self.menu_visible;
                     }
@@ -771,6 +787,7 @@ impl ReaderWindow {
             | ReaderInput::Epub(_)
             | ReaderInput::Seek(_)
             | ReaderInput::ChangeEpubSetting(_)
+            | ReaderInput::ApplyEpubSettings(_)
             | ReaderInput::ScrubRested(_)
             | ReaderInput::AssignClickZone(..)
             | ReaderInput::ToggleThumbnails

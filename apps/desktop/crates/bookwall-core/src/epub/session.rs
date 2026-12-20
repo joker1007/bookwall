@@ -51,8 +51,8 @@ impl EpubSession {
     }
 
     #[must_use]
-    pub fn settings(&self) -> EpubSettings {
-        self.settings
+    pub fn settings(&self) -> &EpubSettings {
+        &self.settings
     }
 
     #[must_use]
@@ -92,7 +92,7 @@ impl EpubSession {
         match event {
             EpubEvent::Ready => vec![
                 // Styles go first so the first section is rendered with them.
-                EpubEffect::Run(EpubCommand::SetStyles(self.settings)),
+                EpubEffect::Run(EpubCommand::SetStyles(self.settings.clone())),
                 EpubEffect::Run(EpubCommand::Open {
                     url: self.book_url.clone(),
                     cfi: self.start.take(),
@@ -166,7 +166,7 @@ impl EpubSession {
         if self.settings == settings {
             return Vec::new();
         }
-        self.settings = settings;
+        self.settings = settings.clone();
         // Sent even before the glue is ready: it keeps the last styles it was given.
         vec![EpubEffect::Run(EpubCommand::SetStyles(settings))]
     }
@@ -223,7 +223,7 @@ mod tests {
             fraction: 0.4,
         };
         let settings = EpubSettings::default();
-        let mut session = EpubSession::new(URL.to_owned(), settings, Some(saved));
+        let mut session = EpubSession::new(URL.to_owned(), settings.clone(), Some(saved));
         assert_eq!(session.fraction(), 0.4);
         assert_eq!(
             session.perform(ReaderAction::Next),
@@ -344,11 +344,11 @@ mod tests {
             ..EpubSettings::default()
         };
         assert_eq!(
-            session.set_settings(dark),
-            run(EpubCommand::SetStyles(dark))
+            session.set_settings(dark.clone()),
+            run(EpubCommand::SetStyles(dark.clone()))
         );
-        assert_eq!(session.set_settings(dark), []);
-        assert_eq!(session.settings(), dark);
+        assert_eq!(session.set_settings(dark.clone()), []);
+        assert_eq!(*session.settings(), dark);
     }
 
     #[test]
