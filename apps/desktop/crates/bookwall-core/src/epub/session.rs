@@ -51,8 +51,8 @@ impl EpubSession {
     }
 
     #[must_use]
-    pub fn settings(&self) -> EpubSettings {
-        self.settings.clone()
+    pub fn settings(&self) -> &EpubSettings {
+        &self.settings
     }
 
     #[must_use]
@@ -348,7 +348,7 @@ mod tests {
             run(EpubCommand::SetStyles(dark.clone()))
         );
         assert_eq!(session.set_settings(dark.clone()), []);
-        assert_eq!(session.settings(), dark);
+        assert_eq!(*session.settings(), dark);
     }
 
     #[test]

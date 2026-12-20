@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use bookwall_core::epub::{EpubSettings, FontSize};
+use bookwall_core::epub::EpubSettings;
 use bookwall_core::reader::BookSettings;
 use bookwall_core::store::Store;
 use relm4::adw::prelude::*;
@@ -10,7 +10,9 @@ use relm4::{Component, ComponentParts, ComponentSender, adw, gtk};
 
 use super::epub::{EpubSettingChange, THEMES, WRITING_MODES};
 use super::font_row::FontRow;
-use super::settings_panel::{DIRECTIONS, FIT_MODES, SPREAD_MODES, choice_row, select};
+use super::settings_panel::{
+    DIRECTIONS, FIT_MODES, SPREAD_MODES, choice_row, font_size_row, select, show_font_size,
+};
 use super::window::SettingChange;
 
 #[derive(Debug)]
@@ -96,6 +98,12 @@ pub struct PreferencesWidgets {
 }
 
 impl PreferencesWidgets {
+    /// What the font row shows as picked.
+    #[must_use]
+    pub fn font_label(&self) -> Option<String> {
+        self.font.label()
+    }
+
     fn sync(&self, model: &Preferences) {
         let book = model.book;
         select(&self.direction, &DIRECTIONS, book.direction);
@@ -108,10 +116,7 @@ impl PreferencesWidgets {
         select(&self.theme, &THEMES, epub.theme);
         select(&self.writing_mode, &WRITING_MODES, epub.writing_mode);
         self.font.select(&epub.font);
-        let size = f64::from(epub.font_size.percent());
-        if (self.font_size.value() - size).abs() > f64::EPSILON {
-            self.font_size.set_value(size);
-        }
+        show_font_size(&self.font_size, epub.font_size);
     }
 }
 
@@ -189,18 +194,9 @@ impl Component for Preferences {
             let sender = sender.clone();
             move |font| sender.input(PreferencesInput::Epub(EpubSettingChange::Font(font)))
         });
-        let font_size = adw::SpinRow::with_range(
-            f64::from(FontSize::MIN.percent()),
-            f64::from(FontSize::MAX.percent()),
-            f64::from(FontSize::STEP),
-        );
-        font_size.set_title("文字の大きさ (%)");
-        font_size.connect_value_notify({
+        let font_size = font_size_row({
             let sender = sender.clone();
-            move |row| {
-                let size = FontSize::new(row.value().round() as u32);
-                sender.input(PreferencesInput::Epub(EpubSettingChange::FontSize(size)));
-            }
+            move |size| sender.input(PreferencesInput::Epub(EpubSettingChange::FontSize(size)))
         });
         let epub = adw::PreferencesGroup::builder()
             .title("EPUB")

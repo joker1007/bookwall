@@ -3,8 +3,9 @@
 mod fixtures;
 mod robot;
 
+use bookwall_core::epub::EpubFont;
 use bookwall_core::reader::{BookSettings, FitMode, ReadingDirection, SpreadMode};
-use bookwall_viewer::reader::{PreferencesInput, SettingChange};
+use bookwall_viewer::reader::{EpubSettingChange, PreferencesInput, SettingChange};
 use robot::AppRobot;
 use tempfile::TempDir;
 
@@ -58,5 +59,27 @@ fn books_never_read_start_with_the_default_settings() {
             fit_mode: FitMode::Half,
             ..BookSettings::default()
         });
+    });
+}
+
+#[test]
+fn the_font_row_shows_the_font_picked() {
+    let font = |font| PreferencesInput::Epub(EpubSettingChange::Font(font));
+    AppRobot::run(move |app| {
+        let preferences = app.preferences();
+        assert_eq!(preferences.font_label(), "本の指定どおり");
+        preferences.send(font(EpubFont::SansSerif));
+        assert_eq!(preferences.font_label(), "ゴシック体");
+
+        // A font that is not installed is listed all the same.
+        let missing = EpubFont::Family("No Such Font".to_owned());
+        preferences.send(font(missing.clone()));
+        assert_eq!(preferences.font_label(), "No Such Font");
+        assert_eq!(preferences.epub().font, missing);
+        preferences.send(font(EpubFont::Serif));
+        assert_eq!(preferences.font_label(), "明朝体");
+        preferences.send(font(missing.clone()));
+        assert_eq!(preferences.font_label(), "No Such Font");
+        assert_eq!(preferences.epub().font, missing);
     });
 }

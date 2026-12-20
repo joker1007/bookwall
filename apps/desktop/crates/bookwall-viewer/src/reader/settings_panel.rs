@@ -1,5 +1,6 @@
 //! The popover with the settings of the book being read.
 
+use bookwall_core::epub::FontSize;
 use bookwall_core::reader::{
     BookSettings, ClickZoneConfig, FitMode, ReaderAction, ReadingDirection, Side, SpreadMode,
 };
@@ -218,6 +219,28 @@ pub(super) fn choice_row<C: Component, T: Copy + 'static>(
         }
     });
     row
+}
+
+/// A row that sets the size of EPUB text.
+pub(super) fn font_size_row(on_change: impl Fn(FontSize) + 'static) -> adw::SpinRow {
+    let row = adw::SpinRow::with_range(
+        f64::from(FontSize::MIN.percent()),
+        f64::from(FontSize::MAX.percent()),
+        f64::from(FontSize::STEP),
+    );
+    row.set_title("文字の大きさ (%)");
+    row.connect_value_notify(move |row| {
+        on_change(FontSize::new(row.value().round() as u32));
+    });
+    row
+}
+
+/// Shows `size` in a row made by [`font_size_row`].
+pub(super) fn show_font_size(row: &adw::SpinRow, size: FontSize) {
+    let percent = f64::from(size.percent());
+    if (row.value() - percent).abs() > f64::EPSILON {
+        row.set_value(percent);
+    }
 }
 
 /// Shows `value` as the row's pick.

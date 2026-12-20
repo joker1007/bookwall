@@ -69,6 +69,15 @@ impl FontRow {
         &self.row
     }
 
+    /// The label of the pick.
+    pub(super) fn label(&self) -> Option<String> {
+        let picked = self
+            .row
+            .selected_item()
+            .and_downcast::<gtk::StringObject>()?;
+        Some(picked.string().to_string())
+    }
+
     /// Shows `font` as the pick, listing it first if it is not installed.
     pub(super) fn select(&self, font: &EpubFont) {
         let known = self.fonts.borrow().iter().position(|known| known == font);

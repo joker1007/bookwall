@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::str::FromStr;
 
 use crate::reader::ParseSettingError;
@@ -126,25 +127,12 @@ impl EpubFont {
 
     /// The name the font is stored under.
     #[must_use]
-    pub fn stored_name(&self) -> String {
+    pub fn stored_name(&self) -> Cow<'static, str> {
         match self {
-            Self::Book => "book".to_owned(),
-            Self::Serif => "serif".to_owned(),
-            Self::SansSerif => "sans-serif".to_owned(),
-            Self::Family(name) => format!("{}{name}", Self::FAMILY_PREFIX),
-        }
-    }
-
-    /// The font stored under `name`; one this version does not know is the book's.
-    #[must_use]
-    pub fn from_stored_name(name: &str) -> Self {
-        match name {
-            "serif" => Self::Serif,
-            "sans-serif" => Self::SansSerif,
-            _ => match name.strip_prefix(Self::FAMILY_PREFIX) {
-                Some(family) if !family.is_empty() => Self::Family(family.to_owned()),
-                _ => Self::Book,
-            },
+            Self::Book => Cow::Borrowed("book"),
+            Self::Serif => Cow::Borrowed("serif"),
+            Self::SansSerif => Cow::Borrowed("sans-serif"),
+            Self::Family(name) => Cow::Owned(format!("{}{name}", Self::FAMILY_PREFIX)),
         }
     }
 
@@ -167,6 +155,20 @@ impl EpubFont {
                 quoted.push('"');
                 Some(quoted)
             }
+        }
+    }
+}
+
+/// The font stored under a name; one this version does not know is the book's.
+impl From<&str> for EpubFont {
+    fn from(stored_name: &str) -> Self {
+        match stored_name {
+            "serif" => Self::Serif,
+            "sans-serif" => Self::SansSerif,
+            _ => match stored_name.strip_prefix(Self::FAMILY_PREFIX) {
+                Some(family) if !family.is_empty() => Self::Family(family.to_owned()),
+                _ => Self::Book,
+            },
         }
     }
 }
@@ -241,10 +243,10 @@ mod tests {
             EpubFont::SansSerif,
             EpubFont::Family("IPAexMincho".to_owned()),
         ] {
-            assert_eq!(EpubFont::from_stored_name(&font.stored_name()), font);
+            assert_eq!(EpubFont::from(font.stored_name().as_ref()), font);
         }
-        assert_eq!(EpubFont::from_stored_name("cursive"), EpubFont::Book);
-        assert_eq!(EpubFont::from_stored_name("family:"), EpubFont::Book);
+        assert_eq!(EpubFont::from("cursive"), EpubFont::Book);
+        assert_eq!(EpubFont::from("family:"), EpubFont::Book);
     }
 
     #[test]

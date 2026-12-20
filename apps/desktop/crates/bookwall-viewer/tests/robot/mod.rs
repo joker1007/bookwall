@@ -261,6 +261,14 @@ impl PreferencesRobot {
         self.inspect(Preferences::book_defaults)
     }
 
+    /// What the row that picks the font of EPUB text shows as picked.
+    pub fn font_label(&self) -> String {
+        self.app
+            .with_preferences(|preferences| preferences.widgets().font_label())
+            .expect("the preferences are open")
+            .expect("a font is picked")
+    }
+
     pub fn epub(&self) -> EpubSettings {
         self.inspect(|preferences| preferences.epub().clone())
     }
@@ -435,7 +443,7 @@ impl ReaderRobot {
     pub fn assert_epub_settings(&self, settings: EpubSettings) -> &Self {
         let actual = self.inspect(|reader| {
             let epub = reader.epub().expect("the book is an EPUB");
-            epub.session().settings()
+            epub.session().settings().clone()
         });
         assert_eq!(actual, settings, "EPUB settings");
         self

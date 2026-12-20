@@ -534,12 +534,10 @@ impl Component for ReaderWindow {
             }
             input => {
                 let (moved, past_end) = if let Some(epub) = &mut self.epub {
-                    let applied = matches!(input, ReaderInput::ApplyEpubSettings(_));
-                    let before = epub.session().settings();
                     let outcome = epub.update(input, self.input.click_zones());
-                    let after = epub.session().settings();
-                    if !applied && after != before {
-                        let _ = sender.output(ReaderOutput::EpubSettingsChanged(after));
+                    if outcome.settings_changed {
+                        let settings = epub.session().settings().clone();
+                        let _ = sender.output(ReaderOutput::EpubSettingsChanged(settings));
                     }
                     if outcome.toggle_menu {
                         self.menu_visible = !self.menu_visible;

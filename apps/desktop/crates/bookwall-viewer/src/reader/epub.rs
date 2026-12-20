@@ -16,7 +16,9 @@ use relm4::{ComponentSender, adw, gtk};
 
 use super::font_row::FontRow;
 use super::progress::{Debounced, epub_saver};
-use super::settings_panel::{ClickZoneRows, choice_row, select, settings_button};
+use super::settings_panel::{
+    ClickZoneRows, choice_row, font_size_row, select, settings_button, show_font_size,
+};
 use super::toc_panel::{TocPanel, TocRow};
 use super::window::{ReaderInput, ReaderWindow};
 use crate::app::Presentation;
@@ -84,6 +86,8 @@ pub(super) struct EpubOutcome {
     pub(super) moved: bool,
     /// The reader was asked to go on after the end of the book.
     pub(super) past_end: bool,
+    /// The EPUB settings were changed here, and saved.
+    pub(super) settings_changed: bool,
 }
 
 pub struct EpubReader {
@@ -167,6 +171,7 @@ impl EpubReader {
     /// Handles an input.
     pub(super) fn update(&mut self, input: ReaderInput, zones: ClickZoneConfig) -> EpubOutcome {
         let session = &mut self.session;
+        let mut changed = None;
         let effects = match input {
             ReaderInput::Epub(event) => session.handle(event, zones),
             ReaderInput::Perform(action) => session.perform(action),
@@ -176,41 +181,49 @@ impl EpubReader {
             ReaderInput::Seek(fraction) => session.seek(fraction),
             ReaderInput::OpenTocEntry(index) => session.open_toc_entry(index),
             ReaderInput::ChangeEpubSetting(change) => {
-                let mut settings = session.settings();
+                let mut settings = session.settings().clone();
                 change.apply(&mut settings);
-                self.change_settings(settings)
+                changed = Some(settings);
+                Vec::new()
             }
             ReaderInput::ApplyEpubSettings(settings) => self.show_settings(settings),
             // Zooming text means changing its size.
             ReaderInput::Zoom { factor, .. } => {
-                let mut settings = session.settings();
+                let mut settings = session.settings().clone();
                 settings.font_size = if factor > 1.0 {
                     settings.font_size.larger()
                 } else {
                     settings.font_size.smaller()
                 };
-                self.change_settings(settings)
+                changed = Some(settings);
+                Vec::new()
             }
             ReaderInput::ZoomReset => {
-                let settings = EpubSettings {
+                changed = Some(EpubSettings {
                     font_size: FontSize::default(),
-                    ..session.settings()
-                };
-                self.change_settings(settings)
+                    ..session.settings().clone()
+                });
+                Vec::new()
             }
             _ => Vec::new(),
         };
-        self.apply(effects)
+        let changed_here = changed.is_some();
+        let effects = changed.map_or(effects, |settings| self.change_settings(settings));
+        let settings_changed = changed_here && !effects.is_empty();
+        let mut outcome = self.apply(effects);
+        outcome.settings_changed = settings_changed;
+        outcome
     }
 
+    /// Saves `settings` and presents the text as they say, if they differ.
     fn change_settings(&mut self, settings: EpubSettings) -> Vec<EpubEffect> {
-        let effects = self.show_settings(settings.clone());
-        if !effects.is_empty()
-            && let Err(error) = self.store.save_epub_settings(&settings)
-        {
+        if *self.session.settings() == settings {
+            return Vec::new();
+        }
+        if let Err(error) = self.store.save_epub_settings(&settings) {
             tracing::warn!(%error, "cannot save the EPUB settings");
         }
-        effects
+        self.show_settings(settings)
     }
 
     /// Presents the text as `settings` say, without saving them.
@@ -393,7 +406,7 @@ impl EpubWidgets {
                 linked: entry.href.is_some(),
             }));
         }
-        self.panel.sync(&session.settings(), click_zones);
+        self.panel.sync(session.settings(), click_zones);
         percent
     }
 }
@@ -417,16 +430,9 @@ impl EpubPanel {
         let writing_mode = choice_row("文字の方向", &WRITING_MODES, sender, |mode| {
             ReaderInput::ChangeEpubSetting(EpubSettingChange::WritingMode(mode))
         });
-        let font_size = adw::SpinRow::with_range(
-            f64::from(FontSize::MIN.percent()),
-            f64::from(FontSize::MAX.percent()),
-            f64::from(FontSize::STEP),
-        );
-        font_size.set_title("文字の大きさ (%)");
-        font_size.connect_value_notify({
+        let font_size = font_size_row({
             let sender = sender.clone();
-            move |row| {
-                let size = FontSize::new(row.value().round() as u32);
+            move |size| {
                 let change = EpubSettingChange::FontSize(size);
                 sender.input(ReaderInput::ChangeEpubSetting(change));
             }
@@ -463,10 +469,7 @@ impl EpubPanel {
         select(&self.theme, &THEMES, settings.theme);
         self.font.select(&settings.font);
         select(&self.writing_mode, &WRITING_MODES, settings.writing_mode);
-        let size = f64::from(settings.font_size.percent());
-        if (self.font_size.value() - size).abs() > f64::EPSILON {
-            self.font_size.set_value(size);
-        }
+        show_font_size(&self.font_size, settings.font_size);
         self.click_zones.sync(click_zones);
     }
 }

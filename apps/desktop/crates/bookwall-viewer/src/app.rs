@@ -365,9 +365,15 @@ impl App {
         self.inner.library.borrow().as_ref().map(inspect)
     }
 
-    /// Opens the preferences over the active window, or raises them.
+    /// Opens the preferences over the active window, moving them there if
+    /// they are open elsewhere.
     pub fn show_preferences(&self) {
+        let visible = self.inner.presentation == Presentation::Visible;
         let mut preferences = self.inner.preferences.borrow_mut();
+        // A dialog on screen cannot be presented again.
+        if visible && let Some(open) = preferences.take() {
+            open.widget().force_close();
+        }
         let controller = preferences.get_or_insert_with(|| {
             let inner = Rc::downgrade(&self.inner);
             let controller = Preferences::builder()
@@ -385,12 +391,22 @@ impl App {
                     }
                 });
             let inner = Rc::downgrade(&self.inner);
-            controller.widget().connect_closed(move |_| {
-                Inner::defer(&inner, |inner| drop(inner.preferences.take()));
+            controller.widget().connect_closed(move |closed| {
+                let closed = closed.clone();
+                Inner::defer(&inner, move |inner| {
+                    // The dialog may have been replaced since it closed.
+                    let mut preferences = inner.preferences.borrow_mut();
+                    if preferences
+                        .as_ref()
+                        .is_some_and(|open| *open.widget() == closed)
+                    {
+                        drop(preferences.take());
+                    }
+                });
             });
             controller
         });
-        if self.inner.presentation == Presentation::Visible {
+        if visible {
             let parent = self.inner.gtk_app.active_window();
             controller.widget().present(parent.as_ref());
         }

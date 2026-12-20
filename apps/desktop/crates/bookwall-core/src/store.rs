@@ -282,7 +282,7 @@ impl Store {
             writing_mode: writing_mode
                 .and_then(|name| name.parse().ok())
                 .unwrap_or(defaults.writing_mode),
-            font: font.map_or(defaults.font, |name| EpubFont::from_stored_name(&name)),
+            font: font.map_or(defaults.font, |name| EpubFont::from(name.as_str())),
         })
     }
 
@@ -296,7 +296,7 @@ impl Store {
             (EPUB_THEME, settings.theme.as_str()),
             (EPUB_FONT_SIZE, font_size.as_str()),
             (EPUB_WRITING_MODE, settings.writing_mode.as_str()),
-            (EPUB_FONT, font.as_str()),
+            (EPUB_FONT, font.as_ref()),
         ])
     }
 
@@ -342,13 +342,15 @@ impl Store {
     }
 
     fn save_settings(&self, values: &[(&str, &str)]) -> Result<(), StoreError> {
+        let transaction = self.connection.unchecked_transaction()?;
         for (key, value) in values {
-            self.connection.execute(
+            transaction.execute(
                 "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value",
                 [key, value],
             )?;
         }
+        transaction.commit()?;
         Ok(())
     }
 
