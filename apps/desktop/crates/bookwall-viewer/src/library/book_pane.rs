@@ -85,104 +85,13 @@ impl BookPane {
             .css_classes(["compact"])
             .build();
 
-        let many_favorite = action_button(
-            "お気に入りに追加",
-            || LibraryInput::AddFavorites(Books::Selected),
-            sender,
-        );
-        let many_collect = action_button(
-            "コレクションに追加…",
-            || LibraryInput::PickCollection(Books::Selected),
-            sender,
-        );
-        let many_actions = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .halign(gtk::Align::Center)
-            .build();
-        many_actions.append(&many_favorite);
-        many_actions.append(&many_collect);
-        let many = adw::StatusPage::builder()
-            .icon_name("edit-select-all-symbolic")
-            .css_classes(["compact"])
-            .child(&many_actions)
-            .build();
+        let (many, many_favorite, many_collect) = many_page(sender);
 
-        let cover = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Contain)
-            .can_shrink(true)
-            .width_request(COVER.0)
-            .height_request(COVER.1)
-            .visible(false)
-            .build();
-        let placeholder = gtk::Image::builder()
-            .icon_name("x-office-document-symbolic")
-            .pixel_size(64)
-            .width_request(COVER.0)
-            .height_request(COVER.1)
-            .css_classes(["dim-label"])
-            .build();
-        let frame = gtk::Box::builder()
-            .width_request(COVER.0)
-            .height_request(COVER.1)
-            .halign(gtk::Align::Center)
-            .hexpand(false)
-            .vexpand(false)
-            .build();
-        frame.append(&cover);
-        frame.append(&placeholder);
+        let (frame, cover, placeholder) = cover_frame();
 
-        let title = gtk::Label::builder()
-            .name("book-title")
-            .wrap(true)
-            .wrap_mode(pango::WrapMode::WordChar)
-            .justify(gtk::Justification::Center)
-            .css_classes(["title-3"])
-            .build();
-        let authors = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .halign(gtk::Align::Center)
-            .max_children_per_line(4)
-            .build();
-        let series = gtk::Button::builder()
-            .css_classes(["flat"])
-            .halign(gtk::Align::Center)
-            .build();
-        series.connect_clicked({
-            let sender = sender.clone();
-            move |_| sender.input(LibraryInput::OpenSeries)
-        });
-        let tags = gtk::Label::builder()
-            .wrap(true)
-            .justify(gtk::Justification::Center)
-            .css_classes(["dim-label"])
-            .build();
+        let (title, authors, series, tags) = heading(sender);
 
-        let read = action_button("読む", || LibraryInput::ReadShown, sender);
-        read.add_css_class("suggested-action");
-        let favorite = action_button(
-            "お気に入りに追加",
-            || LibraryInput::AddFavorites(Books::Shown),
-            sender,
-        );
-        let collect = action_button(
-            "コレクションに追加…",
-            || LibraryInput::PickCollection(Books::Shown),
-            sender,
-        );
-        let details = action_button(
-            "詳細ページを開く",
-            || LibraryInput::ShowDetails(None),
-            sender,
-        );
-        let actions = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .build();
-        for button in [&read, &favorite, &collect, &details] {
-            button.add_css_class("pill");
-            actions.append(button);
-        }
+        let (actions, favorite, collect, details) = book_actions(sender);
 
         let facts = gtk::Grid::builder()
             .halign(gtk::Align::Center)
@@ -437,6 +346,126 @@ fn byte_size(bytes: u64) -> String {
     } else {
         format!("{value:.1} {}", UNITS[unit])
     }
+}
+
+/// The page shown while several books are selected, and its buttons.
+fn many_page(
+    sender: &ComponentSender<LibraryWindow>,
+) -> (adw::StatusPage, gtk::Button, gtk::Button) {
+    let many_favorite = action_button(
+        "お気に入りに追加",
+        || LibraryInput::AddFavorites(Books::Selected),
+        sender,
+    );
+    let many_collect = action_button(
+        "コレクションに追加…",
+        || LibraryInput::PickCollection(Books::Selected),
+        sender,
+    );
+    let many_actions = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .halign(gtk::Align::Center)
+        .build();
+    many_actions.append(&many_favorite);
+    many_actions.append(&many_collect);
+    let many = adw::StatusPage::builder()
+        .icon_name("edit-select-all-symbolic")
+        .css_classes(["compact"])
+        .child(&many_actions)
+        .build();
+    (many, many_favorite, many_collect)
+}
+
+fn cover_frame() -> (gtk::Box, gtk::Picture, gtk::Image) {
+    let cover = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Contain)
+        .can_shrink(true)
+        .width_request(COVER.0)
+        .height_request(COVER.1)
+        .visible(false)
+        .build();
+    let placeholder = gtk::Image::builder()
+        .icon_name("x-office-document-symbolic")
+        .pixel_size(64)
+        .width_request(COVER.0)
+        .height_request(COVER.1)
+        .css_classes(["dim-label"])
+        .build();
+    let frame = gtk::Box::builder()
+        .width_request(COVER.0)
+        .height_request(COVER.1)
+        .halign(gtk::Align::Center)
+        .hexpand(false)
+        .vexpand(false)
+        .build();
+    frame.append(&cover);
+    frame.append(&placeholder);
+    (frame, cover, placeholder)
+}
+
+/// What heads the pane of a book: its title, authors, series and tags.
+fn heading(
+    sender: &ComponentSender<LibraryWindow>,
+) -> (gtk::Label, gtk::FlowBox, gtk::Button, gtk::Label) {
+    let title = gtk::Label::builder()
+        .name("book-title")
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .justify(gtk::Justification::Center)
+        .css_classes(["title-3"])
+        .build();
+    let authors = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .halign(gtk::Align::Center)
+        .max_children_per_line(4)
+        .build();
+    let series = gtk::Button::builder()
+        .css_classes(["flat"])
+        .halign(gtk::Align::Center)
+        .build();
+    series.connect_clicked({
+        let sender = sender.clone();
+        move |_| sender.input(LibraryInput::OpenSeries)
+    });
+    let tags = gtk::Label::builder()
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .css_classes(["dim-label"])
+        .build();
+    (title, authors, series, tags)
+}
+
+/// The buttons of the pane of a book, and the box that holds them all.
+fn book_actions(
+    sender: &ComponentSender<LibraryWindow>,
+) -> (gtk::Box, gtk::Button, gtk::Button, gtk::Button) {
+    let read = action_button("読む", || LibraryInput::ReadShown, sender);
+    read.add_css_class("suggested-action");
+    let favorite = action_button(
+        "お気に入りに追加",
+        || LibraryInput::AddFavorites(Books::Shown),
+        sender,
+    );
+    let collect = action_button(
+        "コレクションに追加…",
+        || LibraryInput::PickCollection(Books::Shown),
+        sender,
+    );
+    let details = action_button(
+        "詳細ページを開く",
+        || LibraryInput::ShowDetails(None),
+        sender,
+    );
+    let actions = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .build();
+    for button in [&read, &favorite, &collect, &details] {
+        button.add_css_class("pill");
+        actions.append(button);
+    }
+    (actions, favorite, collect, details)
 }
 
 #[cfg(test)]

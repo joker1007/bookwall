@@ -492,9 +492,10 @@ pub(super) fn fetch_feed(
     cache: &Arc<DiskCache>,
     url: &Url,
 ) -> (Option<Arc<Catalog>>, Result<Feed, String>) {
-    let catalog = match catalog {
-        Some(catalog) => catalog,
-        None => {
+    let catalog = if let Some(catalog) = catalog {
+        catalog
+    } else {
+        {
             let secret = match secrets.secret(server.id) {
                 Ok(secret) => secret,
                 Err(error) => {

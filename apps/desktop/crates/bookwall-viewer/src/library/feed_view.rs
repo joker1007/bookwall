@@ -166,6 +166,277 @@ pub(super) struct FeedView {
     filler: CellFiller,
 }
 
+fn entry_filter(query: &Rc<RefCell<EntryFilter>>) -> gtk::CustomFilter {
+    let query = Rc::clone(query);
+    gtk::CustomFilter::new(move |item| {
+        let query = query.borrow();
+        query.is_empty()
+            || item
+                .downcast_ref::<glib::BoxedAnyObject>()
+                .is_some_and(|card| query.matches(&card.borrow::<Rc<Card>>().search))
+    })
+}
+
+fn entry_grid(
+    selection: &gtk::MultiSelection,
+    matching: &gtk::FilterListModel,
+    sender: &ComponentSender<LibraryWindow>,
+) -> gtk::GridView {
+    let grid = gtk::GridView::builder().model(selection).build();
+    grid.connect_activate({
+        let (matching, sender) = (matching.clone(), sender.clone());
+        move |_, position| {
+            let cell = matching
+                .item(position)
+                .and_downcast::<glib::BoxedAnyObject>();
+            let Some(cell) = cell else {
+                return;
+            };
+            sender.input(LibraryInput::OpenEntry(cell.borrow::<Rc<Card>>().entry));
+        }
+    });
+    grid
+}
+
+/// The stack that shows the entries or the feed's state in their place, and
+/// the page of it that tells of a failure.
+fn state_stack(
+    grid: &gtk::GridView,
+    sender: &ComponentSender<LibraryWindow>,
+) -> (gtk::Stack, adw::StatusPage) {
+    let failure = adw::StatusPage::builder()
+        .icon_name("dialog-error-symbolic")
+        .title("フィードを読み込めませんでした")
+        .build();
+    let retry = gtk::Button::builder()
+        .label("再読み込み")
+        .halign(gtk::Align::Center)
+        .css_classes(["pill"])
+        .build();
+    retry.connect_clicked({
+        let sender = sender.clone();
+        move |_| sender.input(LibraryInput::ReloadFeed)
+    });
+    failure.set_child(Some(&retry));
+
+    let spinner = gtk::Spinner::builder()
+        .spinning(true)
+        .width_request(32)
+        .height_request(32)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .build();
+    let empty = adw::StatusPage::builder()
+        .icon_name("folder-symbolic")
+        .title("何もありません")
+        .build();
+    let no_match = adw::StatusPage::builder()
+        .icon_name("system-search-symbolic")
+        .title("一致するものがありません")
+        .build();
+    let stack = gtk::Stack::new();
+    stack.add_named(&spinner, Some(LOADING));
+    stack.add_named(&failure, Some(FAILED));
+    stack.add_named(&empty, Some(EMPTY));
+    stack.add_named(&no_match, Some(NO_MATCH));
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(grid)
+        .build();
+    stack.add_named(&scrolled, Some(ENTRIES));
+    (stack, failure)
+}
+
+fn sort_drop_down(sender: &ComponentSender<LibraryWindow>) -> gtk::DropDown {
+    let labels: Vec<&str> = SortOrder::ALL
+        .iter()
+        .map(|order| sort_label(*order))
+        .collect();
+    let sort = gtk::DropDown::from_strings(&labels);
+    sort.set_tooltip_text(Some("並び順"));
+    sort.connect_selected_notify({
+        let sender = sender.clone();
+        move |sort| {
+            let order = SortOrder::ALL[sort.selected() as usize];
+            sender.input(LibraryInput::SetSort(order));
+        }
+    });
+    sort
+}
+
+/// The button that offers the facets of a feed, and the rows it lists them in.
+fn facet_button(sender: &ComponentSender<LibraryWindow>) -> (gtk::MenuButton, gtk::ListBox) {
+    let facet_rows = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    let facet_popover = gtk::Popover::builder()
+        .child(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .max_content_height(480)
+                .min_content_width(240)
+                .child(&facet_rows)
+                .build(),
+        )
+        .build();
+    facet_rows.connect_row_activated({
+        let (sender, popover) = (sender.clone(), facet_popover.downgrade());
+        move |_, row| {
+            // Rows carry the facet's position in the feed as their name.
+            if let Ok(facet) = row.widget_name().parse::<usize>() {
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+                sender.input(LibraryInput::OpenFacet(facet));
+            }
+        }
+    });
+    let facets = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("絞り込みと並び替え")
+        .popover(&facet_popover)
+        .visible(false)
+        .build();
+    (facets, facet_rows)
+}
+
+fn layout_toggle() -> gtk::Button {
+    gtk::Button::builder()
+        .icon_name("view-list-symbolic")
+        .tooltip_text("グリッド表示とリスト表示を切り替える")
+        .action_name("win.toggle-layout")
+        .build()
+}
+
+fn reload_button(sender: &ComponentSender<LibraryWindow>) -> gtk::Button {
+    let reload = gtk::Button::builder()
+        .icon_name("view-refresh-symbolic")
+        .tooltip_text("再読み込み")
+        .build();
+    reload.connect_clicked({
+        let sender = sender.clone();
+        move |_| sender.input(LibraryInput::ReloadFeed)
+    });
+    reload
+}
+
+fn sidebar_toggle() -> gtk::ToggleButton {
+    gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-symbolic")
+        .tooltip_text("サイドバーを表示")
+        .action_name("win.show-sidebar")
+        .build()
+}
+
+/// The bar that filters the entries of `page`, its entry, and the button that shows it.
+fn search_widgets(
+    page: u64,
+    sender: &ComponentSender<LibraryWindow>,
+) -> (gtk::SearchBar, gtk::SearchEntry, gtk::ToggleButton) {
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("タイトル、著者、タグで絞り込み")
+        .hexpand(true)
+        .build();
+    search.connect_search_changed({
+        let sender = sender.clone();
+        move |search| {
+            let query = search.text().to_string();
+            sender.input(LibraryInput::SetFilter { page, query });
+        }
+    });
+    let search_bar = gtk::SearchBar::builder()
+        .child(
+            &adw::Clamp::builder()
+                .maximum_size(480)
+                .child(&search)
+                .build(),
+        )
+        .show_close_button(true)
+        .build();
+    search_bar.connect_entry(&search);
+    search_bar.connect_search_mode_enabled_notify({
+        let search = search.clone();
+        move |bar| {
+            if !bar.is_search_mode() {
+                search.set_text("");
+            }
+        }
+    });
+    let search_toggle = gtk::ToggleButton::builder()
+        .icon_name("system-search-symbolic")
+        .tooltip_text("絞り込み")
+        .build();
+    search_toggle
+        .bind_property("active", &search_bar, "search-mode-enabled")
+        .bidirectional()
+        .sync_create()
+        .build();
+    (search_bar, search, search_toggle)
+}
+
+/// A button, hidden until books are selected, that sends `input` for them.
+fn selection_button(
+    icon: &str,
+    tooltip: &str,
+    sender: &ComponentSender<LibraryWindow>,
+    input: fn() -> LibraryInput,
+) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name(icon)
+        .tooltip_text(tooltip)
+        .visible(false)
+        .build();
+    button.connect_clicked({
+        let sender = sender.clone();
+        move |_| sender.input(input())
+    });
+    button
+}
+
+/// What a page shows under its header: the entries beside the pane, or the
+/// pane alone for a book that is in no series.
+fn page_content(
+    page: &FeedPage,
+    stack: &gtk::Stack,
+    pane: &BookPane,
+) -> (gtk::Widget, Option<adw::OverlaySplitView>) {
+    let split = |content: &gtk::Widget, position| {
+        adw::OverlaySplitView::builder()
+            .sidebar(&pane.root)
+            .content(content)
+            .sidebar_position(position)
+            .min_sidebar_width(300.0)
+            .max_sidebar_width(400.0)
+            .build()
+    };
+    match page.detail() {
+        Some(detail) if detail.series.is_some() => {
+            let series = detail.book.series.as_ref();
+            let name = series.and_then(|series| series.name.as_deref());
+            let heading = gtk::Label::builder()
+                .label(format!("「{}」の本", name.unwrap_or("シリーズ")))
+                .xalign(0.0)
+                .margin_top(12)
+                .margin_start(12)
+                .margin_bottom(6)
+                .css_classes(["title-4"])
+                .build();
+            stack.set_vexpand(true);
+            let listing = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            listing.append(&heading);
+            listing.append(stack);
+            let split = split(listing.upcast_ref(), gtk::PackType::Start);
+            (split.clone().upcast(), Some(split))
+        }
+        Some(_) => (pane.root.clone().upcast(), None),
+        None => {
+            let split = split(stack.upcast_ref(), gtk::PackType::End);
+            (split.clone().upcast(), Some(split))
+        }
+    }
+}
+
 impl FeedView {
     pub(super) fn new(
         page: &FeedPage,
@@ -175,202 +446,34 @@ impl FeedView {
     ) -> Self {
         let cells = gio::ListStore::new::<glib::BoxedAnyObject>();
         let query = Rc::new(RefCell::new(EntryFilter::default()));
-        let filter = gtk::CustomFilter::new({
-            let query = Rc::clone(&query);
-            move |item| {
-                let query = query.borrow();
-                query.is_empty()
-                    || item
-                        .downcast_ref::<glib::BoxedAnyObject>()
-                        .is_some_and(|card| query.matches(&card.borrow::<Rc<Card>>().search))
-            }
-        });
+        let filter = entry_filter(&query);
         let matching = gtk::FilterListModel::new(Some(cells.clone()), Some(filter.clone()));
         let selection = gtk::MultiSelection::new(Some(matching.clone()));
         selection.connect_selection_changed({
             let (sender, page) = (sender.clone(), page.id);
             move |selection, _, _| report_selection(selection, page, &sender)
         });
-        let grid = gtk::GridView::builder().model(&selection).build();
-        grid.connect_activate({
-            let (matching, sender) = (matching.clone(), sender.clone());
-            move |_, position| {
-                let cell = matching
-                    .item(position)
-                    .and_downcast::<glib::BoxedAnyObject>();
-                let Some(cell) = cell else {
-                    return;
-                };
-                sender.input(LibraryInput::OpenEntry(cell.borrow::<Rc<Card>>().entry));
-            }
-        });
-
-        let failure = adw::StatusPage::builder()
-            .icon_name("dialog-error-symbolic")
-            .title("フィードを読み込めませんでした")
-            .build();
-        let retry = gtk::Button::builder()
-            .label("再読み込み")
-            .halign(gtk::Align::Center)
-            .css_classes(["pill"])
-            .build();
-        retry.connect_clicked({
-            let sender = sender.clone();
-            move |_| sender.input(LibraryInput::ReloadFeed)
-        });
-        failure.set_child(Some(&retry));
-
-        let spinner = gtk::Spinner::builder()
-            .spinning(true)
-            .width_request(32)
-            .height_request(32)
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .build();
-        let empty = adw::StatusPage::builder()
-            .icon_name("folder-symbolic")
-            .title("何もありません")
-            .build();
-        let no_match = adw::StatusPage::builder()
-            .icon_name("system-search-symbolic")
-            .title("一致するものがありません")
-            .build();
-        let stack = gtk::Stack::new();
-        stack.add_named(&spinner, Some(LOADING));
-        stack.add_named(&failure, Some(FAILED));
-        stack.add_named(&empty, Some(EMPTY));
-        stack.add_named(&no_match, Some(NO_MATCH));
-        let scrolled = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&grid)
-            .build();
-        stack.add_named(&scrolled, Some(ENTRIES));
-
-        let labels: Vec<&str> = SortOrder::ALL
-            .iter()
-            .map(|order| sort_label(*order))
-            .collect();
-        let sort = gtk::DropDown::from_strings(&labels);
-        sort.set_tooltip_text(Some("並び順"));
-        sort.connect_selected_notify({
-            let sender = sender.clone();
-            move |sort| {
-                let order = SortOrder::ALL[sort.selected() as usize];
-                sender.input(LibraryInput::SetSort(order));
-            }
-        });
-        let facet_rows = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .build();
-        let facet_popover = gtk::Popover::builder()
-            .child(
-                &gtk::ScrolledWindow::builder()
-                    .hscrollbar_policy(gtk::PolicyType::Never)
-                    .propagate_natural_height(true)
-                    .max_content_height(480)
-                    .min_content_width(240)
-                    .child(&facet_rows)
-                    .build(),
-            )
-            .build();
-        facet_rows.connect_row_activated({
-            let (sender, popover) = (sender.clone(), facet_popover.downgrade());
-            move |_, row| {
-                // Rows carry the facet's position in the feed as their name.
-                if let Ok(facet) = row.widget_name().parse::<usize>() {
-                    if let Some(popover) = popover.upgrade() {
-                        popover.popdown();
-                    }
-                    sender.input(LibraryInput::OpenFacet(facet));
-                }
-            }
-        });
-        let facets = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .tooltip_text("絞り込みと並び替え")
-            .popover(&facet_popover)
-            .visible(false)
-            .build();
-        let layout = gtk::Button::builder()
-            .icon_name("view-list-symbolic")
-            .tooltip_text("グリッド表示とリスト表示を切り替える")
-            .action_name("win.toggle-layout")
-            .build();
-        let reload = gtk::Button::builder()
-            .icon_name("view-refresh-symbolic")
-            .tooltip_text("再読み込み")
-            .build();
-        reload.connect_clicked({
-            let sender = sender.clone();
-            move |_| sender.input(LibraryInput::ReloadFeed)
-        });
-
-        let sidebar = gtk::ToggleButton::builder()
-            .icon_name("sidebar-show-symbolic")
-            .tooltip_text("サイドバーを表示")
-            .action_name("win.show-sidebar")
-            .build();
-        let search = gtk::SearchEntry::builder()
-            .placeholder_text("タイトル、著者、タグで絞り込み")
-            .hexpand(true)
-            .build();
-        search.connect_search_changed({
-            let (sender, page) = (sender.clone(), page.id);
-            move |search| {
-                let query = search.text().to_string();
-                sender.input(LibraryInput::SetFilter { page, query });
-            }
-        });
-        let search_bar = gtk::SearchBar::builder()
-            .child(
-                &adw::Clamp::builder()
-                    .maximum_size(480)
-                    .child(&search)
-                    .build(),
-            )
-            .show_close_button(true)
-            .build();
-        search_bar.connect_entry(&search);
-        search_bar.connect_search_mode_enabled_notify({
-            let search = search.clone();
-            move |bar| {
-                if !bar.is_search_mode() {
-                    search.set_text("");
-                }
-            }
-        });
-        let search_toggle = gtk::ToggleButton::builder()
-            .icon_name("system-search-symbolic")
-            .tooltip_text("絞り込み")
-            .build();
-        search_toggle
-            .bind_property("active", &search_bar, "search-mode-enabled")
-            .bidirectional()
-            .sync_create()
-            .build();
-
-        let favorite = gtk::Button::builder()
-            .icon_name("starred-symbolic")
-            .tooltip_text("選択した本をお気に入りに追加")
-            .visible(false)
-            .build();
-        favorite.connect_clicked({
-            let sender = sender.clone();
-            move |_| sender.input(LibraryInput::AddFavorites(Books::Selected))
-        });
-        let collect = gtk::Button::builder()
-            .icon_name("folder-documents-symbolic")
-            .tooltip_text("選択した本をコレクションに追加")
-            .visible(false)
-            .build();
-        collect.connect_clicked({
-            let sender = sender.clone();
-            move |_| sender.input(LibraryInput::PickCollection(Books::Selected))
-        });
+        let grid = entry_grid(&selection, &matching, sender);
+        let (stack, failure) = state_stack(&grid, sender);
+        let sort = sort_drop_down(sender);
+        let (facets, facet_rows) = facet_button(sender);
+        let (search_bar, search, search_toggle) = search_widgets(page.id, sender);
+        let favorite = selection_button(
+            "starred-symbolic",
+            "選択した本をお気に入りに追加",
+            sender,
+            || LibraryInput::AddFavorites(Books::Selected),
+        );
+        let collect = selection_button(
+            "folder-documents-symbolic",
+            "選択した本をコレクションに追加",
+            sender,
+            || LibraryInput::PickCollection(Books::Selected),
+        );
 
         let cache_usage = cache_usage_label();
         let header = adw::HeaderBar::new();
-        header.pack_start(&sidebar);
+        header.pack_start(&sidebar_toggle());
         header.pack_start(&cache_usage);
         header.pack_end(&crate::reader::preferences_button());
         header.pack_end(&crate::shortcuts::shortcuts_button());
@@ -384,50 +487,17 @@ impl FeedView {
             );
         }
         header.pack_end(&facets);
-        header.pack_end(&layout);
+        header.pack_end(&layout_toggle());
         header.pack_end(&sort);
         header.pack_end(&search_toggle);
-        header.pack_end(&reload);
+        header.pack_end(&reload_button(sender));
         header.pack_end(&collect);
         header.pack_end(&favorite);
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.add_top_bar(&search_bar);
         let pane = BookPane::new(covers, sender);
-        let split = |content: &gtk::Widget, position| {
-            adw::OverlaySplitView::builder()
-                .sidebar(&pane.root)
-                .content(content)
-                .sidebar_position(position)
-                .min_sidebar_width(300.0)
-                .max_sidebar_width(400.0)
-                .build()
-        };
-        let (content, split): (gtk::Widget, _) = match page.detail() {
-            Some(detail) if detail.series.is_some() => {
-                let series = detail.book.series.as_ref();
-                let name = series.and_then(|series| series.name.as_deref());
-                let heading = gtk::Label::builder()
-                    .label(format!("「{}」の本", name.unwrap_or("シリーズ")))
-                    .xalign(0.0)
-                    .margin_top(12)
-                    .margin_start(12)
-                    .margin_bottom(6)
-                    .css_classes(["title-4"])
-                    .build();
-                stack.set_vexpand(true);
-                let listing = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                listing.append(&heading);
-                listing.append(&stack);
-                let split = split(listing.upcast_ref(), gtk::PackType::Start);
-                (split.clone().upcast(), Some(split))
-            }
-            Some(_) => (pane.root.clone().upcast(), None),
-            None => {
-                let split = split(stack.upcast_ref(), gtk::PackType::End);
-                (split.clone().upcast(), Some(split))
-            }
-        };
+        let (content, split) = page_content(page, &stack, &pane);
         view.set_content(Some(&content));
         search_bar.set_key_capture_widget(Some(&view));
 
@@ -986,51 +1056,8 @@ impl Cell {
             Layout::Grid => (GRID_COVER, 64),
             Layout::List => (LIST_COVER, 32),
         };
-        let cover = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Contain)
-            .can_shrink(true)
-            .hexpand(true)
-            .vexpand(true)
-            .visible(false)
-            .build();
-        let placeholder = gtk::Image::builder()
-            .pixel_size(icon_size)
-            .hexpand(true)
-            .vexpand(true)
-            .css_classes(["dim-label"])
-            .build();
-        // Keeps the cell's shape whatever it shows, and the picture from
-        // stretching to the width of its column.
-        let frame = gtk::Box::builder()
-            .width_request(width)
-            .height_request(height)
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .hexpand(false)
-            .vexpand(false)
-            .build();
-        frame.append(&cover);
-        frame.append(&placeholder);
-        let kept = gtk::Box::builder()
-            .tooltip_text("ダウンロード済み")
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::Start)
-            .margin_top(4)
-            .margin_end(4)
-            .css_classes(["osd", "circular"])
-            .visible(false)
-            .build();
-        kept.append(
-            &gtk::Image::builder()
-                .icon_name("object-select-symbolic")
-                .pixel_size(14)
-                .css_classes(["accent"])
-                .margin_top(4)
-                .margin_bottom(4)
-                .margin_start(4)
-                .margin_end(4)
-                .build(),
-        );
+        let (frame, cover, placeholder) = cover_frame(width, height, icon_size);
+        let kept = kept_badge();
         let framed = gtk::Overlay::builder()
             .child(&frame)
             .halign(gtk::Align::Center)
@@ -1219,4 +1246,59 @@ impl Cell {
         self.cover.set_visible(true);
         self.placeholder.set_visible(false);
     }
+}
+
+/// The frame that keeps a cell's shape, with the cover and what stands in for it.
+fn cover_frame(width: i32, height: i32, icon_size: i32) -> (gtk::Box, gtk::Picture, gtk::Image) {
+    let cover = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Contain)
+        .can_shrink(true)
+        .hexpand(true)
+        .vexpand(true)
+        .visible(false)
+        .build();
+    let placeholder = gtk::Image::builder()
+        .pixel_size(icon_size)
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["dim-label"])
+        .build();
+    // Keeps the cell's shape whatever it shows, and the picture from
+    // stretching to the width of its column.
+    let frame = gtk::Box::builder()
+        .width_request(width)
+        .height_request(height)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .hexpand(false)
+        .vexpand(false)
+        .build();
+    frame.append(&cover);
+    frame.append(&placeholder);
+    (frame, cover, placeholder)
+}
+
+/// The mark on the cover of a book that is kept on disk.
+fn kept_badge() -> gtk::Box {
+    let kept = gtk::Box::builder()
+        .tooltip_text("ダウンロード済み")
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::Start)
+        .margin_top(4)
+        .margin_end(4)
+        .css_classes(["osd", "circular"])
+        .visible(false)
+        .build();
+    kept.append(
+        &gtk::Image::builder()
+            .icon_name("object-select-symbolic")
+            .pixel_size(14)
+            .css_classes(["accent"])
+            .margin_top(4)
+            .margin_bottom(4)
+            .margin_start(4)
+            .margin_end(4)
+            .build(),
+    );
+    kept
 }

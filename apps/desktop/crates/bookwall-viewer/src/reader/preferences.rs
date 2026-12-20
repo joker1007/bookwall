@@ -56,12 +56,7 @@ impl Preferences {
 
     fn change_book(&mut self, change: SettingChange) {
         let mut book = self.book;
-        match change {
-            SettingChange::Direction(direction) => book.direction = direction,
-            SettingChange::SpreadMode(mode) => book.spread_mode = mode,
-            SettingChange::FitMode(mode) => book.fit_mode = mode,
-            SettingChange::WideSingle(wide_single) => book.wide_single = wide_single,
-        }
+        change.apply(&mut book);
         if book == self.book {
             return;
         }

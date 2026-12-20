@@ -622,22 +622,7 @@ impl Component for LibraryWindow {
         window: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let layout = init.store.preference(LAYOUT_PREFERENCE).ok().flatten();
-        let layout = layout
-            .and_then(|name| Layout::named(&name))
-            .unwrap_or_default();
-        let auto_connect = init.store.auto_connect().unwrap_or_else(|error| {
-            tracing::warn!(%error, "cannot read the server to connect to");
-            None
-        });
-        let sidebar = init.store.preference(SIDEBAR_PREFERENCE).ok().flatten();
-        let sidebar = sidebar.is_none_or(|shown| shown != "hidden");
-        let details_pane = init
-            .store
-            .preference(DETAILS_PANE_PREFERENCE)
-            .ok()
-            .flatten();
-        let details_pane = details_pane.is_some_and(|shown| shown == "shown");
+        let (layout, auto_connect, sidebar, details_pane) = kept_preferences(&init.store);
         let mut model = Self {
             store: init.store,
             secrets: init.secrets,
@@ -667,195 +652,24 @@ impl Component for LibraryWindow {
             model.open_server(server, &sender);
         }
 
-        let open_file = gtk::Button::builder()
-            .label("ファイルを開く")
-            .action_name("app.open-file")
-            .css_classes(["pill"])
-            .build();
-        let open_folder = gtk::Button::builder()
-            .label("フォルダを開く")
-            .action_name("app.open-folder")
-            .css_classes(["pill"])
-            .build();
-        let buttons = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(12)
-            .halign(gtk::Align::Center)
-            .build();
-        let add_server = gtk::Button::builder()
-            .label("サーバーを追加")
-            .action_name("win.add-server")
-            .css_classes(["pill", "suggested-action"])
-            .build();
-        buttons.append(&add_server);
-        buttons.append(&open_file);
-        buttons.append(&open_folder);
-        let empty = adw::StatusPage::builder()
-            .icon_name("library-symbolic")
-            .title("Bookwall")
-            .description(
-                "OPDS サーバーを追加するか、ローカルのファイルやフォルダを開いて読み始められます",
-            )
-            .child(&buttons)
-            .build();
+        let empty = empty_page();
 
-        let servers = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .build();
-        let heading = gtk::Label::builder()
-            .label("サーバー")
-            .xalign(0.0)
-            .css_classes(["title-4"])
-            .build();
-        let listing = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
-            .margin_top(24)
-            .margin_bottom(24)
-            .margin_start(12)
-            .margin_end(12)
-            .build();
-        listing.append(&heading);
-        listing.append(&servers);
-        let scrolled = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(
-                &adw::Clamp::builder()
-                    .maximum_size(720)
-                    .child(&listing)
-                    .build(),
-            )
-            .build();
+        let (servers, scrolled) = server_listing();
 
         let stack = gtk::Stack::new();
         stack.add_named(&empty, Some(EMPTY_PAGE));
         stack.add_named(&scrolled, Some(SERVERS_PAGE));
 
-        let add_action = gio::ActionEntry::builder("add-server")
-            .activate({
-                let sender = sender.clone();
-                move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::AddServer)
-            })
-            .build();
-        let toggle_layout = gio::ActionEntry::builder("toggle-layout")
-            .activate({
-                let sender = sender.clone();
-                move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::ToggleLayout)
-            })
-            .build();
-        let search = gio::ActionEntry::builder("search")
-            .activate({
-                let sender = sender.clone();
-                move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::Search)
-            })
-            .build();
-        let show_sidebar = gio::ActionEntry::builder("show-sidebar")
-            .state(sidebar.to_variant())
-            .activate({
-                let sender = sender.clone();
-                move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::ToggleSidebar)
-            })
-            .build();
-        let show_details_pane = gio::ActionEntry::builder("show-details-pane")
-            .state(details_pane.to_variant())
-            .activate({
-                let sender = sender.clone();
-                move |_: &adw::ApplicationWindow, _, _| {
-                    sender.input(LibraryInput::ToggleDetailsPane);
-                }
-            })
-            .build();
-        let show_details = gio::ActionEntry::builder("show-details")
-            .activate({
-                let sender = sender.clone();
-                move |_: &adw::ApplicationWindow, _, _| {
-                    sender.input(LibraryInput::ShowDetails(None))
-                }
-            })
-            .build();
-        window.add_action_entries([
-            add_action,
-            toggle_layout,
-            search,
-            show_sidebar,
-            show_details_pane,
-            show_details,
-        ]);
+        install_actions(&window, sidebar, details_pane, &sender);
 
-        let cache_usage = cache_usage_label();
-        let header = adw::HeaderBar::new();
-        header.pack_start(&cache_usage);
-        let add = gtk::Button::builder()
-            .icon_name("list-add-symbolic")
-            .tooltip_text("サーバーを追加")
-            .action_name("win.add-server")
-            .build();
-        header.pack_start(&add);
-        let open = gtk::Button::builder()
-            .icon_name("document-open-symbolic")
-            .tooltip_text("ファイルを開く")
-            .action_name("app.open-file")
-            .build();
-        let open_dir = gtk::Button::builder()
-            .icon_name("folder-open-symbolic")
-            .tooltip_text("フォルダを開く")
-            .action_name("app.open-folder")
-            .build();
-        header.pack_end(&crate::reader::preferences_button());
-        header.pack_end(&crate::shortcuts::shortcuts_button());
-        header.pack_end(&open_dir);
-        header.pack_end(&open);
+        let (header, cache_usage) = servers_header();
 
         let toasts = adw::ToastOverlay::new();
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.set_content(Some(&stack));
-        let navigation = adw::NavigationView::new();
-        navigation.add(
-            &adw::NavigationPage::builder()
-                .title("Bookwall")
-                .tag("servers")
-                .child(&view)
-                .build(),
-        );
-        navigation.connect_popped({
-            let sender = sender.clone();
-            move |_, page| {
-                // Feed pages are tagged with their ids.
-                let id = page.tag().and_then(|tag| tag.parse().ok());
-                if let Some(id) = id {
-                    sender.input(LibraryInput::FeedClosed(id));
-                }
-            }
-        });
-        let sections = gtk::ListBox::builder()
-            .css_classes(["navigation-sidebar"])
-            .build();
-        sections.set_header_func(|row, _| {
-            let first = row.widget_name() == FIRST_LIBRARY;
-            row.set_header(first.then(|| section_heading("ライブラリ")).as_ref());
-        });
-        sections.connect_row_activated({
-            let sender = sender.clone();
-            move |_, row| {
-                if let Ok(index) = usize::try_from(row.index()) {
-                    sender.input(LibraryInput::OpenSection(index));
-                }
-            }
-        });
-        let sidebar_title = adw::WindowTitle::new("", "");
-        let sidebar_header = adw::HeaderBar::builder()
-            .title_widget(&sidebar_title)
-            .build();
-        let sidebar_view = adw::ToolbarView::new();
-        sidebar_view.add_top_bar(&sidebar_header);
-        sidebar_view.set_content(Some(
-            &gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .child(&sections)
-                .build(),
-        ));
+        let navigation = page_navigation(&view, &sender);
+        let (sections, sidebar_title, sidebar_view) = section_sidebar(&sender);
         let split = adw::OverlaySplitView::builder()
             .sidebar(&adw::NavigationPage::new(&sidebar_view, "サイドバー"))
             .content(&navigation)
@@ -1048,25 +862,9 @@ impl Component for LibraryWindow {
                     }
                 }
             }
-            LibraryCommand::BookFile { opening, outcome } => match outcome {
-                Ok((path, server_epub)) => {
-                    let open = RemoteOpen {
-                        book: opening.book,
-                        content: OpenBook::Epub(path),
-                        server_page: None,
-                        server_epub,
-                        sync: opening.sync,
-                        replaces: opening.replaces,
-                    };
-                    // The application outlives its library window.
-                    let _ = sender.output(LibraryOutput::OpenBook(Box::new(open)));
-                }
-                Err(reason) => {
-                    let title = &opening.book.title;
-                    self.notices
-                        .push(format!("「{title}」を開けませんでした: {reason}"));
-                }
-            },
+            LibraryCommand::BookFile { opening, outcome } => {
+                self.book_file_loaded(opening, outcome, &sender);
+            }
             LibraryCommand::Acted(notice) => self.notices.push(notice),
             LibraryCommand::SeriesNext {
                 after,
@@ -1077,15 +875,7 @@ impl Component for LibraryWindow {
                 page,
                 round,
                 progress,
-            } => {
-                let pages = self.browsing.as_mut().map(|b| b.pages.iter_mut());
-                if round == self.progress_round
-                    && let Some(progress) = progress
-                    && let Some(page) = pages.into_iter().flatten().find(|known| known.id == page)
-                {
-                    page.update_feed(|feed| progress.apply(feed));
-                }
-            }
+            } => self.progress_loaded(page, round, progress),
             LibraryCommand::LibrariesLoaded { server, url, feed } => {
                 let browsed = self.browsing.as_ref().map(|b| b.server.id);
                 if browsed == Some(server) {
@@ -1113,6 +903,44 @@ impl Component for LibraryWindow {
 }
 
 impl LibraryWindow {
+    /// Opens the book whose file was downloaded, or tells why it could not be.
+    fn book_file_loaded(
+        &mut self,
+        opening: Opening,
+        outcome: Result<(PathBuf, Option<EpubPosition>), String>,
+        sender: &ComponentSender<Self>,
+    ) {
+        match outcome {
+            Ok((path, server_epub)) => {
+                let open = RemoteOpen {
+                    book: opening.book,
+                    content: OpenBook::Epub(path),
+                    server_page: None,
+                    server_epub,
+                    sync: opening.sync,
+                    replaces: opening.replaces,
+                };
+                // The application outlives its library window.
+                let _ = sender.output(LibraryOutput::OpenBook(Box::new(open)));
+            }
+            Err(reason) => {
+                let title = &opening.book.title;
+                self.notices
+                    .push(format!("「{title}」を開けませんでした: {reason}"));
+            }
+        }
+    }
+
+    fn progress_loaded(&mut self, page: u64, round: u64, progress: Option<FeedProgress>) {
+        let pages = self.browsing.as_mut().map(|b| b.pages.iter_mut());
+        if round == self.progress_round
+            && let Some(progress) = progress
+            && let Some(page) = pages.into_iter().flatten().find(|known| known.id == page)
+        {
+            page.update_feed(|feed| progress.apply(feed));
+        }
+    }
+
     /// Brings the widgets in line with the model.
     fn sync(&self, widgets: &mut LibraryWidgets, sender: &ComponentSender<Self>) {
         if widgets.listed != self.servers {
@@ -2027,4 +1855,234 @@ impl LibraryWindow {
             });
         }
     }
+}
+
+/// What was kept from the last run: the layout, the server to connect to,
+/// and whether the sidebar and the details pane are shown.
+fn kept_preferences(store: &Store) -> (Layout, Option<ServerId>, bool, bool) {
+    let layout = store.preference(LAYOUT_PREFERENCE).ok().flatten();
+    let layout = layout
+        .and_then(|name| Layout::named(&name))
+        .unwrap_or_default();
+    let auto_connect = store.auto_connect().unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot read the server to connect to");
+        None
+    });
+    let sidebar = store.preference(SIDEBAR_PREFERENCE).ok().flatten();
+    let sidebar = sidebar.is_none_or(|shown| shown != "hidden");
+    let details_pane = store.preference(DETAILS_PANE_PREFERENCE).ok().flatten();
+    let details_pane = details_pane.is_some_and(|shown| shown == "shown");
+    (layout, auto_connect, sidebar, details_pane)
+}
+
+/// The page shown while there is no server.
+fn empty_page() -> adw::StatusPage {
+    let open_file = gtk::Button::builder()
+        .label("ファイルを開く")
+        .action_name("app.open-file")
+        .css_classes(["pill"])
+        .build();
+    let open_folder = gtk::Button::builder()
+        .label("フォルダを開く")
+        .action_name("app.open-folder")
+        .css_classes(["pill"])
+        .build();
+    let buttons = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .halign(gtk::Align::Center)
+        .build();
+    let add_server = gtk::Button::builder()
+        .label("サーバーを追加")
+        .action_name("win.add-server")
+        .css_classes(["pill", "suggested-action"])
+        .build();
+    buttons.append(&add_server);
+    buttons.append(&open_file);
+    buttons.append(&open_folder);
+    adw::StatusPage::builder()
+        .icon_name("library-symbolic")
+        .title("Bookwall")
+        .description(
+            "OPDS サーバーを追加するか、ローカルのファイルやフォルダを開いて読み始められます",
+        )
+        .child(&buttons)
+        .build()
+}
+
+/// The list of the servers, and the page that shows it.
+fn server_listing() -> (gtk::ListBox, gtk::ScrolledWindow) {
+    let servers = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    let heading = gtk::Label::builder()
+        .label("サーバー")
+        .xalign(0.0)
+        .css_classes(["title-4"])
+        .build();
+    let listing = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(24)
+        .margin_bottom(24)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    listing.append(&heading);
+    listing.append(&servers);
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(
+            &adw::Clamp::builder()
+                .maximum_size(720)
+                .child(&listing)
+                .build(),
+        )
+        .build();
+    (servers, scrolled)
+}
+
+fn install_actions(
+    window: &adw::ApplicationWindow,
+    sidebar: bool,
+    details_pane: bool,
+    sender: &ComponentSender<LibraryWindow>,
+) {
+    let add_action = gio::ActionEntry::builder("add-server")
+        .activate({
+            let sender = sender.clone();
+            move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::AddServer)
+        })
+        .build();
+    let toggle_layout = gio::ActionEntry::builder("toggle-layout")
+        .activate({
+            let sender = sender.clone();
+            move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::ToggleLayout)
+        })
+        .build();
+    let search = gio::ActionEntry::builder("search")
+        .activate({
+            let sender = sender.clone();
+            move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::Search)
+        })
+        .build();
+    let show_sidebar = gio::ActionEntry::builder("show-sidebar")
+        .state(sidebar.to_variant())
+        .activate({
+            let sender = sender.clone();
+            move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::ToggleSidebar)
+        })
+        .build();
+    let show_details_pane = gio::ActionEntry::builder("show-details-pane")
+        .state(details_pane.to_variant())
+        .activate({
+            let sender = sender.clone();
+            move |_: &adw::ApplicationWindow, _, _| {
+                sender.input(LibraryInput::ToggleDetailsPane);
+            }
+        })
+        .build();
+    let show_details = gio::ActionEntry::builder("show-details")
+        .activate({
+            let sender = sender.clone();
+            move |_: &adw::ApplicationWindow, _, _| sender.input(LibraryInput::ShowDetails(None))
+        })
+        .build();
+    window.add_action_entries([
+        add_action,
+        toggle_layout,
+        search,
+        show_sidebar,
+        show_details_pane,
+        show_details,
+    ]);
+}
+
+/// The header bar of the page that lists the servers, and its label of the cache.
+fn servers_header() -> (adw::HeaderBar, gtk::Label) {
+    let cache_usage = cache_usage_label();
+    let header = adw::HeaderBar::new();
+    header.pack_start(&cache_usage);
+    let add = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("サーバーを追加")
+        .action_name("win.add-server")
+        .build();
+    header.pack_start(&add);
+    let open = gtk::Button::builder()
+        .icon_name("document-open-symbolic")
+        .tooltip_text("ファイルを開く")
+        .action_name("app.open-file")
+        .build();
+    let open_dir = gtk::Button::builder()
+        .icon_name("folder-open-symbolic")
+        .tooltip_text("フォルダを開く")
+        .action_name("app.open-folder")
+        .build();
+    header.pack_end(&crate::reader::preferences_button());
+    header.pack_end(&crate::shortcuts::shortcuts_button());
+    header.pack_end(&open_dir);
+    header.pack_end(&open);
+    (header, cache_usage)
+}
+
+/// The pages of the window: `servers` first, and the feeds browsed over it.
+fn page_navigation(
+    servers: &adw::ToolbarView,
+    sender: &ComponentSender<LibraryWindow>,
+) -> adw::NavigationView {
+    let navigation = adw::NavigationView::new();
+    navigation.add(
+        &adw::NavigationPage::builder()
+            .title("Bookwall")
+            .tag("servers")
+            .child(servers)
+            .build(),
+    );
+    navigation.connect_popped({
+        let sender = sender.clone();
+        move |_, page| {
+            // Feed pages are tagged with their ids.
+            let id = page.tag().and_then(|tag| tag.parse().ok());
+            if let Some(id) = id {
+                sender.input(LibraryInput::FeedClosed(id));
+            }
+        }
+    });
+    navigation
+}
+
+/// The list of the sections of a server, its title, and the sidebar that shows them.
+fn section_sidebar(
+    sender: &ComponentSender<LibraryWindow>,
+) -> (gtk::ListBox, adw::WindowTitle, adw::ToolbarView) {
+    let sections = gtk::ListBox::builder()
+        .css_classes(["navigation-sidebar"])
+        .build();
+    sections.set_header_func(|row, _| {
+        let first = row.widget_name() == FIRST_LIBRARY;
+        row.set_header(first.then(|| section_heading("ライブラリ")).as_ref());
+    });
+    sections.connect_row_activated({
+        let sender = sender.clone();
+        move |_, row| {
+            if let Ok(index) = usize::try_from(row.index()) {
+                sender.input(LibraryInput::OpenSection(index));
+            }
+        }
+    });
+    let sidebar_title = adw::WindowTitle::new("", "");
+    let sidebar_header = adw::HeaderBar::builder()
+        .title_widget(&sidebar_title)
+        .build();
+    let sidebar_view = adw::ToolbarView::new();
+    sidebar_view.add_top_bar(&sidebar_header);
+    sidebar_view.set_content(Some(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&sections)
+            .build(),
+    ));
+    (sections, sidebar_title, sidebar_view)
 }

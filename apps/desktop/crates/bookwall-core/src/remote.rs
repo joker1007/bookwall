@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 use std::time::Duration;
 
 use reqwest::blocking::{Client, ClientBuilder, RequestBuilder, Response};
-use reqwest::header::{CONTENT_TYPE, ETAG, IF_NONE_MATCH};
+use reqwest::header::{CONTENT_TYPE, ETAG, IF_NONE_MATCH, LOCATION};
 use reqwest::{Method, StatusCode, redirect};
 use url::{Origin, Url};
 
@@ -17,7 +17,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// For a whole response; books of a few hundred megabytes arrive within it on a home network.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
 /// For a whole book file, which may be gigabytes on a slow link.
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_hours(1);
 const MAX_REDIRECTS: usize = 10;
 /// Largest feed or JSON document read into memory.
 const MAX_DOCUMENT_BYTES: u64 = 64 << 20;
@@ -87,7 +87,8 @@ enum Credentials {
 
 /// A connection to one server. Credentials and a relaxed certificate policy
 /// apply to the server's own origin only; other hosts a feed links to are
-/// reached like any public site.
+/// reached like any public site. A server given by an `http` address that
+/// sends its visitors on to `https` on the same host is followed there.
 #[derive(Clone)]
 pub struct Remote {
     origin: Origin,
@@ -124,12 +125,18 @@ impl Remote {
 
         let stay = origin.clone();
         let within_server = redirect::Policy::custom(move |attempt| {
-            if attempt.url().origin() != stay {
-                attempt.error("the server redirected to another site")
-            } else if attempt.previous().len() >= MAX_REDIRECTS {
+            let from = attempt.previous().last().map(Url::origin);
+            let to = attempt.url().origin();
+            if attempt.previous().len() >= MAX_REDIRECTS {
                 attempt.error("too many redirects")
-            } else {
+            } else if to == stay || (from.as_ref() == Some(&to) && is_upgrade(&stay, attempt.url()))
+            {
                 attempt.follow()
+            } else if is_upgrade(&stay, attempt.url()) {
+                // Sent again by `send`, which keeps the credentials.
+                attempt.stop()
+            } else {
+                attempt.error("the server redirected to another site")
             }
         });
         let accept_invalid = profile.certificates() == CertificatePolicy::AcceptInvalid;
@@ -180,11 +187,11 @@ impl Remote {
         if let Some(etag) = etag {
             request = request.header(IF_NONE_MATCH, etag);
         }
-        let response = request.send()?;
+        let response = self.follow_upgrade(request)?;
         if response.status() == StatusCode::NOT_MODIFIED {
             return Ok(Revalidated::Unchanged);
         }
-        let response = Self::checked(response)?;
+        let response = checked(response)?;
         let etag = response
             .headers()
             .get(ETAG)
@@ -267,7 +274,7 @@ impl Remote {
     }
 
     fn request(&self, method: Method, url: &Url) -> RequestBuilder {
-        if url.origin() != self.origin {
+        if url.origin() != self.origin && !is_upgrade(&self.origin, url) {
             return self.public.request(method, url.clone());
         }
         let request = self.server.request(method, url.clone());
@@ -281,16 +288,48 @@ impl Remote {
     }
 
     fn send(&self, request: RequestBuilder) -> Result<Response, RemoteError> {
-        Self::checked(request.send()?)
+        checked(self.follow_upgrade(request)?)
     }
 
-    fn checked(response: Response) -> Result<Response, RemoteError> {
-        match response.status() {
-            status if status.is_success() => Ok(response),
-            StatusCode::UNAUTHORIZED => Err(RemoteError::Unauthorized),
-            status => Err(RemoteError::Status(status.as_u16())),
-        }
+    /// Sends `request`, and sends it again over `https` when the server
+    /// answers by pointing there. The HTTP client would follow without the
+    /// credentials, as the port is another one.
+    fn follow_upgrade(&self, request: RequestBuilder) -> Result<Response, RemoteError> {
+        let again = request.try_clone();
+        let response = request.send()?;
+        let target = response
+            .headers()
+            .get(LOCATION)
+            .filter(|_| response.status().is_redirection())
+            .and_then(|location| location.to_str().ok())
+            .and_then(|location| response.url().join(location).ok())
+            .filter(|target| is_upgrade(&self.origin, target));
+        let (Some(target), Some(again)) = (target, again) else {
+            return Ok(response);
+        };
+        let (client, again) = again.build_split();
+        let mut again = again?;
+        *again.url_mut() = target;
+        Ok(client.execute(again)?)
     }
+}
+
+fn checked(response: Response) -> Result<Response, RemoteError> {
+    match response.status() {
+        status if status.is_success() => Ok(response),
+        StatusCode::UNAUTHORIZED => Err(RemoteError::Unauthorized),
+        status => Err(RemoteError::Status(status.as_u16())),
+    }
+}
+
+/// Whether `url` is on the host of `server`, an `http` origin, but over `https`.
+fn is_upgrade(server: &Origin, url: &Url) -> bool {
+    let Origin::Tuple(scheme, host, _) = server else {
+        return false;
+    };
+    scheme == "http"
+        && url.scheme() == "https"
+        && url.host().is_some_and(|to| to.to_owned() == *host)
 }
 
 /// Reads a response of at most `limit` bytes, whatever size it claims.

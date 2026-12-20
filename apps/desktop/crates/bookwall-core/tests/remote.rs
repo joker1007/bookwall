@@ -166,6 +166,31 @@ fn credentials_and_relaxed_certificates_stay_with_the_server() {
     assert_eq!(plain_elsewhere.requests().len(), 1);
 }
 
+#[test]
+fn a_server_that_moved_to_https_is_followed_with_the_credentials() {
+    let secure = TestServer::https(|request| match request.target.as_str() {
+        "/opds" => Response::feed(ROOT_FEED),
+        _ => Response::redirect("/opds"),
+    });
+    let moved = secure.url("/moved");
+    let plain = TestServer::http(move |_| Response::redirect(&moved));
+    let profile = profile(&plain, basic(), CertificatePolicy::AcceptInvalid);
+    let remote = Remote::new(&profile, Some("secret")).expect("a client");
+
+    let feed = remote.feed(profile.base_url()).expect("followed to https");
+    assert_eq!(feed.title, "Bookwall");
+    let seen = secure.requests();
+    assert_eq!(seen.len(), 2, "and on within the https server");
+    assert!(
+        seen.iter()
+            .all(|request| request.header("authorization").is_some())
+    );
+
+    // What the feed links to over https is the server's as well.
+    assert!(remote.feed(&url(&secure, "/opds")).is_ok());
+    assert!(secure.requests()[2].header("authorization").is_some());
+}
+
 const BOOKS_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:pse="http://vaemendis.net/opds-pse/ns">
   <title>Recent</title><id>urn:bookwall:recent</id>

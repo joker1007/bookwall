@@ -18,6 +18,8 @@ const ZOOM_STEP: f32 = 1.25;
 const DRAG_THRESHOLD: f64 = 4.0;
 /// Pixels of a touchpad scroll that count as one wheel notch.
 const SURFACE_PER_NOTCH: f64 = 50.0;
+/// Most pages one scroll event turns, whatever it claims.
+const MAX_NOTCHES: f64 = 10.0;
 
 /// Window actions that work for every kind of book.
 pub(super) fn install_window_actions(
@@ -110,6 +112,30 @@ pub(super) fn install_pointer_input(page_view: &PageView, sender: &ComponentSend
         move |width, height| sender.input(ReaderInput::ViewportResized(width, height))
     });
 
+    let dragged = install_drag(page_view, sender);
+
+    install_pan(page_view, sender);
+
+    let click = gtk::GestureClick::new();
+    click.connect_released({
+        let sender = sender.clone();
+        move |gesture, _, x, _| {
+            if dragged.get() {
+                return;
+            }
+            if let Some(widget) = gesture.widget() {
+                let zone = ClickZone::at(x, f64::from(widget.width()));
+                sender.input(ReaderInput::Click(zone));
+            }
+        }
+    });
+    page_view.add_controller(click);
+
+    install_wheel(page_view, sender);
+}
+
+/// Dragging selects text or pans. Returns whether the pointer was dragged since it was pressed.
+fn install_drag(page_view: &PageView, sender: &ComponentSender<ReaderWindow>) -> Rc<Cell<bool>> {
     let dragged = Rc::new(Cell::new(false));
     let drag = gtk::GestureDrag::new();
     let last_offset = Rc::new(Cell::new((0.0, 0.0)));
@@ -140,7 +166,11 @@ pub(super) fn install_pointer_input(page_view: &PageView, sender: &ComponentSend
         }
     });
     page_view.add_controller(drag);
+    dragged
+}
 
+/// Dragging with the middle button pans.
+fn install_pan(page_view: &PageView, sender: &ComponentSender<ReaderWindow>) {
     let pan = gtk::GestureDrag::builder()
         .button(gdk::BUTTON_MIDDLE)
         .build();
@@ -160,22 +190,10 @@ pub(super) fn install_pointer_input(page_view: &PageView, sender: &ComponentSend
         }
     });
     page_view.add_controller(pan);
+}
 
-    let click = gtk::GestureClick::new();
-    click.connect_released({
-        let sender = sender.clone();
-        move |gesture, _, x, _| {
-            if dragged.get() {
-                return;
-            }
-            if let Some(widget) = gesture.widget() {
-                let zone = ClickZone::at(x, f64::from(widget.width()));
-                sender.input(ReaderInput::Click(zone));
-            }
-        }
-    });
-    page_view.add_controller(click);
-
+/// The wheel turns pages, and zooms at the pointer with Ctrl.
+fn install_wheel(page_view: &PageView, sender: &ComponentSender<ReaderWindow>) {
     let pointer = Rc::new(Cell::new(None));
     let motion = gtk::EventControllerMotion::new();
     motion.connect_motion({
@@ -195,6 +213,9 @@ pub(super) fn install_pointer_input(page_view: &PageView, sender: &ComponentSend
     scroll.connect_scroll({
         let sender = sender.clone();
         move |controller, _, dy| {
+            if !dy.is_finite() {
+                return glib::Propagation::Stop;
+            }
             let dy = if controller.unit() == gdk::ScrollUnit::Surface {
                 dy / SURFACE_PER_NOTCH
             } else {
@@ -211,8 +232,8 @@ pub(super) fn install_pointer_input(page_view: &PageView, sender: &ComponentSend
                 return glib::Propagation::Stop;
             }
             let total: f64 = scrolled.get() + dy;
-            let notches = total.trunc();
-            scrolled.set(total - notches);
+            let notches = total.trunc().clamp(-MAX_NOTCHES, MAX_NOTCHES);
+            scrolled.set(total.fract());
             let turn = if notches > 0.0 {
                 ReaderAction::Next
             } else {

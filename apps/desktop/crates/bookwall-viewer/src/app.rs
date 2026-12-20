@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::io;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -152,7 +153,13 @@ pub fn run() -> glib::ExitCode {
             Arc::new(MemorySecrets::new())
         }
     };
-    let cache = open_cache(dirs.as_ref(), capacity);
+    let cache = match open_cache(dirs.as_ref(), capacity) {
+        Ok(cache) => cache,
+        Err(error) => {
+            tracing::error!(%error, "cannot keep what is fetched from servers anywhere");
+            return glib::ExitCode::FAILURE;
+        }
+    };
     let app = App::new(
         &gtk_app,
         Presentation::Visible,
@@ -191,7 +198,7 @@ fn open_store(dirs: Option<&PlatformDirs>) -> Store {
 
 /// Opens the cache of what is fetched from servers, falling back to a
 /// temporary directory when the cache directory is unusable.
-fn open_cache(dirs: Option<&PlatformDirs>, capacity: u64) -> Arc<DiskCache> {
+fn open_cache(dirs: Option<&PlatformDirs>, capacity: u64) -> io::Result<Arc<DiskCache>> {
     let persistent = dirs.and_then(|dirs| {
         let path = dirs.cache_dir().join(REMOTE_CACHE_DIR);
         DiskCache::open(&path, capacity)
@@ -200,11 +207,11 @@ fn open_cache(dirs: Option<&PlatformDirs>, capacity: u64) -> Arc<DiskCache> {
             )
             .ok()
     });
-    let cache = persistent.unwrap_or_else(|| {
-        let path = std::env::temp_dir().join(format!("bookwall-{}", std::process::id()));
-        DiskCache::open(&path, capacity).expect("the temporary directory can hold a cache")
-    });
-    Arc::new(cache)
+    let cache = match persistent {
+        Some(cache) => cache,
+        None => DiskCache::temporary(capacity)?,
+    };
+    Ok(Arc::new(cache))
 }
 
 #[cfg(feature = "poppler")]
