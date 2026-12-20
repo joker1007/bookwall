@@ -10,6 +10,7 @@ const GROUPS: [(&str, &[(&str, &str)]); 3] = [
         &[
             ("app.open-file", "ファイルを開く"),
             ("app.open-folder", "フォルダを開く"),
+            ("app.preferences", "設定"),
             ("app.show-shortcuts", "キーボードショートカットを表示"),
             ("window.close", "ウィンドウを閉じる"),
             ("app.quit", "終了"),

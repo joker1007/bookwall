@@ -7,10 +7,10 @@ mod robot;
 use std::fs;
 
 use bookwall_core::epub::{
-    EpubCommand, EpubEvent, EpubSettings, EpubTheme, EpubTocEntry, FontSize, WritingMode,
+    EpubCommand, EpubEvent, EpubFont, EpubSettings, EpubTheme, EpubTocEntry, FontSize, WritingMode,
 };
 use bookwall_core::reader::ClickZone;
-use bookwall_viewer::reader::{EpubSettingChange, ReaderInput};
+use bookwall_viewer::reader::{EpubSettingChange, PreferencesInput, ReaderInput};
 use robot::{AppRobot, ReaderRobot};
 use tempfile::TempDir;
 
@@ -153,9 +153,11 @@ fn settings_apply_at_once_and_to_books_opened_later() {
         theme: EpubTheme::Dark,
         font_size: FontSize::new(120),
         writing_mode: WritingMode::Vertical,
+        font: EpubFont::Family("IPAexMincho".to_owned()),
     };
     AppRobot::run_with_database(&database, {
         let cwd = books.path().to_owned();
+        let chosen = chosen.clone();
         move |app| {
             app.launch(&cwd, &["novel.epub"]);
             let reader = app.reader(0);
@@ -167,10 +169,13 @@ fn settings_apply_at_once_and_to_books_opened_later() {
                 .send(ReaderInput::ChangeEpubSetting(
                     EpubSettingChange::WritingMode(WritingMode::Vertical),
                 ))
+                .send(ReaderInput::ChangeEpubSetting(EpubSettingChange::Font(
+                    EpubFont::Family("IPAexMincho".to_owned()),
+                )))
                 // Zooming text changes its size.
                 .activate("zoom-in")
                 .activate("zoom-in")
-                .assert_epub_settings(chosen);
+                .assert_epub_settings(chosen.clone());
             assert_eq!(
                 reader.epub_commands().last(),
                 Some(&EpubCommand::SetStyles(chosen))
@@ -180,11 +185,11 @@ fn settings_apply_at_once_and_to_books_opened_later() {
     AppRobot::run_with_database(&database, move |app| {
         app.launch(books.path(), &["novel.epub"]);
         let reader = app.reader(0);
-        reader.assert_epub_settings(chosen);
+        reader.assert_epub_settings(chosen.clone());
         open_book(&reader, false);
         assert_eq!(
             reader.epub_commands().first(),
-            Some(&EpubCommand::SetStyles(chosen))
+            Some(&EpubCommand::SetStyles(chosen.clone()))
         );
         reader
             .activate("zoom-reset")
@@ -192,5 +197,48 @@ fn settings_apply_at_once_and_to_books_opened_later() {
                 font_size: FontSize::default(),
                 ..chosen
             });
+    });
+}
+
+#[test]
+fn the_preferences_and_the_readers_share_the_epub_settings() {
+    let books = novel();
+    for name in ["essay.epub", "later.epub"] {
+        fs::write(books.path().join(name), b"").expect("fixture is writable");
+    }
+    AppRobot::run(move |app| {
+        app.launch(books.path(), &["novel.epub", "essay.epub"]);
+        let (novel, essay) = (app.reader(0), app.reader(1));
+        open_book(&novel, false);
+        open_book(&essay, false);
+
+        let preferences = app.preferences();
+        preferences.send(PreferencesInput::Epub(EpubSettingChange::Font(
+            EpubFont::Serif,
+        )));
+        let serif = EpubSettings {
+            font: EpubFont::Serif,
+            ..EpubSettings::default()
+        };
+        assert_eq!(preferences.epub(), serif);
+        for reader in [&novel, &essay] {
+            reader.assert_epub_settings(serif.clone());
+            assert_eq!(
+                reader.epub_commands().last(),
+                Some(&EpubCommand::SetStyles(serif.clone()))
+            );
+        }
+
+        novel.send(ReaderInput::ChangeEpubSetting(EpubSettingChange::Theme(
+            EpubTheme::Sepia,
+        )));
+        let sepia = EpubSettings {
+            theme: EpubTheme::Sepia,
+            ..serif
+        };
+        essay.assert_epub_settings(sepia.clone());
+        assert_eq!(preferences.epub(), sepia);
+        app.launch(books.path(), &["later.epub"]);
+        app.reader(2).assert_epub_settings(sepia);
     });
 }

@@ -11,6 +11,7 @@ use bookwall_core::book::OpenBook;
 use bookwall_core::config::ConfigFile;
 use bookwall_core::dirs::{AppDirs, PlatformDirs};
 use bookwall_core::disk_cache::DiskCache;
+use bookwall_core::epub::EpubSettings;
 use bookwall_core::local::{self, LocalTarget, ResolveError};
 use bookwall_core::pdf::PdfRenderer;
 use bookwall_core::server::{MemorySecrets, SecretStore};
@@ -25,7 +26,10 @@ use relm4::{Component, ComponentController, Controller, RelmApp, adw, gtk};
 use crate::cli::Cli;
 use crate::input_settings::InputSettings;
 use crate::library::{LibraryInit, LibraryInput, LibraryOutput, LibraryWindow};
-use crate::reader::{BookOrigin, ReaderInit, ReaderInput, ReaderOutput, ReaderWindow, RemoteOpen};
+use crate::reader::{
+    BookOrigin, Preferences, PreferencesInit, PreferencesInput, PreferencesOutput, ReaderInit,
+    ReaderInput, ReaderOutput, ReaderWindow, RemoteOpen,
+};
 use crate::secrets::platform_secrets;
 
 pub const APP_ID: &str = "net.joker1007.bookwall.Viewer";
@@ -38,8 +42,9 @@ const REMOTE_CACHE_DIR: &str = "remote";
 const SYNC_GRACE: Duration = Duration::from_secs(5);
 
 /// Keyboard shortcuts of the application and window actions.
-const DEFAULT_ACCELS: [(&str, &[&str]); 36] = [
+const DEFAULT_ACCELS: [(&str, &[&str]); 37] = [
     ("app.open-file", &["<Control>o"]),
+    ("app.preferences", &["<Control>comma"]),
     ("app.open-folder", &["<Control><Shift>o"]),
     ("app.quit", &["<Control>q"]),
     ("app.show-shortcuts", &["<Control>question"]),
@@ -228,6 +233,7 @@ struct Inner {
     pdf: Option<Box<dyn PdfRenderer>>,
     library: RefCell<Option<Controller<LibraryWindow>>>,
     readers: RefCell<Vec<Controller<ReaderWindow>>>,
+    preferences: RefCell<Option<Controller<Preferences>>>,
 }
 
 impl fmt::Debug for App {
@@ -263,6 +269,7 @@ impl App {
                 pdf: pdf_renderer(),
                 library: RefCell::new(None),
                 readers: RefCell::new(Vec::new()),
+                preferences: RefCell::new(None),
             }),
         };
         app.install_actions();
@@ -356,6 +363,63 @@ impl App {
         inspect: impl FnOnce(&Controller<LibraryWindow>) -> R,
     ) -> Option<R> {
         self.inner.library.borrow().as_ref().map(inspect)
+    }
+
+    /// Opens the preferences over the active window, or raises them.
+    pub fn show_preferences(&self) {
+        let mut preferences = self.inner.preferences.borrow_mut();
+        let controller = preferences.get_or_insert_with(|| {
+            let inner = Rc::downgrade(&self.inner);
+            let controller = Preferences::builder()
+                .launch(PreferencesInit {
+                    store: Rc::clone(&self.inner.store),
+                })
+                .connect_receiver(move |_, output| {
+                    let Some(inner) = inner.upgrade() else {
+                        return;
+                    };
+                    match output {
+                        PreferencesOutput::EpubChanged(settings) => {
+                            App { inner }.share_epub_settings(&settings, None);
+                        }
+                    }
+                });
+            let inner = Rc::downgrade(&self.inner);
+            controller.widget().connect_closed(move |_| {
+                Inner::defer(&inner, |inner| drop(inner.preferences.take()));
+            });
+            controller
+        });
+        if self.inner.presentation == Presentation::Visible {
+            let parent = self.inner.gtk_app.active_window();
+            controller.widget().present(parent.as_ref());
+        }
+    }
+
+    /// Runs `inspect` on the preferences, if they are open.
+    pub fn with_preferences<R>(
+        &self,
+        inspect: impl FnOnce(&Controller<Preferences>) -> R,
+    ) -> Option<R> {
+        self.inner.preferences.borrow().as_ref().map(inspect)
+    }
+
+    /// Tells the open readers but the one of `changed_in`, and the
+    /// preferences, that the EPUB settings are now `settings`.
+    fn share_epub_settings(&self, settings: &EpubSettings, changed_in: Option<&BookKey>) {
+        self.with_readers(|readers| {
+            let others = readers.iter().filter(|reader| {
+                changed_in.is_none_or(|key| reader.model().origin().key() != *key)
+            });
+            for reader in others {
+                reader.emit(ReaderInput::ApplyEpubSettings(settings.clone()));
+            }
+        });
+        if changed_in.is_some() {
+            self.with_preferences(|preferences| {
+                preferences.emit(PreferencesInput::EpubChanged(settings.clone()));
+            });
+        }
     }
 
     /// Runs `inspect` over the open reader windows, oldest first.
@@ -504,8 +568,12 @@ impl App {
                 let Some(inner) = inner.upgrade() else {
                     return;
                 };
+                let app = App { inner };
                 match output {
-                    ReaderOutput::NextBook => App { inner }.open_next_book(&origin),
+                    ReaderOutput::NextBook => app.open_next_book(&origin),
+                    ReaderOutput::EpubSettingsChanged(settings) => {
+                        app.share_epub_settings(&settings, Some(&origin.key()));
+                    }
                 }
             });
         let window = controller.widget().clone();
@@ -592,7 +660,24 @@ impl App {
                 }
             })
             .build();
-        gtk_app.add_action_entries([open_file, open_folder, show_library, show_shortcuts, quit]);
+        let preferences = gio::ActionEntry::builder("preferences")
+            .activate({
+                let inner = Rc::downgrade(&self.inner);
+                move |_: &adw::Application, _, _| {
+                    if let Some(inner) = inner.upgrade() {
+                        App { inner }.show_preferences();
+                    }
+                }
+            })
+            .build();
+        gtk_app.add_action_entries([
+            open_file,
+            open_folder,
+            show_library,
+            show_shortcuts,
+            preferences,
+            quit,
+        ]);
 
         self.install_accels();
     }

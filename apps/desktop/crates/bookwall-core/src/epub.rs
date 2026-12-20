@@ -9,7 +9,7 @@ mod settings;
 
 pub use protocol::{EpubCommand, EpubEvent, EpubEventError, EpubTocEntry};
 pub use session::{EpubEffect, EpubSession, EpubStatus};
-pub use settings::{EpubSettings, EpubTheme, FontSize, WritingMode};
+pub use settings::{EpubFont, EpubSettings, EpubTheme, FontSize, WritingMode};
 
 /// The web view that runs the glue. The boundary behind which the web
 /// engine sits.

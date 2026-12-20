@@ -109,19 +109,83 @@ impl Default for FontSize {
     }
 }
 
+/// The typeface EPUB text is set in.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum EpubFont {
+    /// As the book's own styles say.
+    #[default]
+    Book,
+    Serif,
+    SansSerif,
+    /// A font family installed on the system, by its name.
+    Family(String),
+}
+
+impl EpubFont {
+    const FAMILY_PREFIX: &str = "family:";
+
+    /// The name the font is stored under.
+    #[must_use]
+    pub fn stored_name(&self) -> String {
+        match self {
+            Self::Book => "book".to_owned(),
+            Self::Serif => "serif".to_owned(),
+            Self::SansSerif => "sans-serif".to_owned(),
+            Self::Family(name) => format!("{}{name}", Self::FAMILY_PREFIX),
+        }
+    }
+
+    /// The font stored under `name`; one this version does not know is the book's.
+    #[must_use]
+    pub fn from_stored_name(name: &str) -> Self {
+        match name {
+            "serif" => Self::Serif,
+            "sans-serif" => Self::SansSerif,
+            _ => match name.strip_prefix(Self::FAMILY_PREFIX) {
+                Some(family) if !family.is_empty() => Self::Family(family.to_owned()),
+                _ => Self::Book,
+            },
+        }
+    }
+
+    /// The CSS `font-family` value, or `None` to keep the book's.
+    #[must_use]
+    pub fn css(&self) -> Option<String> {
+        match self {
+            Self::Book => None,
+            Self::Serif => Some("serif".to_owned()),
+            Self::SansSerif => Some("sans-serif".to_owned()),
+            Self::Family(name) => {
+                let mut quoted = String::with_capacity(name.len() + 2);
+                quoted.push('"');
+                for c in name.chars().filter(|c| !c.is_control()) {
+                    if matches!(c, '"' | '\\') {
+                        quoted.push('\\');
+                    }
+                    quoted.push(c);
+                }
+                quoted.push('"');
+                Some(quoted)
+            }
+        }
+    }
+}
+
 /// How EPUB text is presented, for every book.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EpubSettings {
     pub theme: EpubTheme,
     pub font_size: FontSize,
     pub writing_mode: WritingMode,
+    pub font: EpubFont,
 }
 
 impl EpubSettings {
     /// The payload of the glue's `setStyles`.
     #[must_use]
-    pub fn styles_json(self) -> String {
+    pub fn styles_json(&self) -> String {
         serde_json::json!({
+            "fontFamily": self.font.css(),
             "fontSize": self.font_size.percent(),
             "theme": self.theme.as_str(),
             "writingMode": self.writing_mode.as_str(),
@@ -140,13 +204,47 @@ mod tests {
             theme: EpubTheme::Sepia,
             font_size: FontSize::new(130),
             writing_mode: WritingMode::Vertical,
+            font: EpubFont::Serif,
         };
         let json: serde_json::Value =
             serde_json::from_str(&settings.styles_json()).expect("valid JSON");
         assert_eq!(
             json,
-            serde_json::json!({"fontSize": 130, "theme": "sepia", "writingMode": "vertical"})
+            serde_json::json!({
+                "fontFamily": "serif",
+                "fontSize": 130,
+                "theme": "sepia",
+                "writingMode": "vertical",
+            })
         );
+        let book = EpubSettings::default().styles_json();
+        let json: serde_json::Value = serde_json::from_str(&book).expect("valid JSON");
+        assert_eq!(json["fontFamily"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_font_family_is_quoted_for_css() {
+        let family = EpubFont::Family("Noto Serif CJK JP".to_owned());
+        assert_eq!(family.css().as_deref(), Some(r#""Noto Serif CJK JP""#));
+        let hostile = EpubFont::Family("a\"; } body { color: red\n".to_owned());
+        assert_eq!(
+            hostile.css().as_deref(),
+            Some(r#""a\"; } body { color: red""#)
+        );
+    }
+
+    #[test]
+    fn fonts_round_trip_through_their_stored_names() {
+        for font in [
+            EpubFont::Book,
+            EpubFont::Serif,
+            EpubFont::SansSerif,
+            EpubFont::Family("IPAexMincho".to_owned()),
+        ] {
+            assert_eq!(EpubFont::from_stored_name(&font.stored_name()), font);
+        }
+        assert_eq!(EpubFont::from_stored_name("cursive"), EpubFont::Book);
+        assert_eq!(EpubFont::from_stored_name("family:"), EpubFont::Book);
     }
 
     #[test]

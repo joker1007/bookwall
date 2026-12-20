@@ -243,7 +243,7 @@ mod tests {
             theme: EpubTheme::Dark,
             ..EpubSettings::default()
         };
-        let script = EpubCommand::SetStyles(settings).to_script();
+        let script = EpubCommand::SetStyles(settings.clone()).to_script();
         let literal = script
             .strip_prefix("window.foliateGlue.setStyles(")
             .and_then(|rest| rest.strip_suffix(')'))

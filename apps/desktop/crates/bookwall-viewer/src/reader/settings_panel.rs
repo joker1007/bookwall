@@ -4,20 +4,20 @@ use bookwall_core::reader::{
     BookSettings, ClickZoneConfig, FitMode, ReaderAction, ReadingDirection, Side, SpreadMode,
 };
 use relm4::adw::prelude::*;
-use relm4::{ComponentSender, adw, gtk};
+use relm4::{Component, ComponentSender, adw, gtk};
 
 use super::window::{ReaderInput, ReaderWindow, SettingChange};
 
-const DIRECTIONS: [(ReadingDirection, &str); 2] = [
+pub(super) const DIRECTIONS: [(ReadingDirection, &str); 2] = [
     (ReadingDirection::Rtl, "右から左"),
     (ReadingDirection::Ltr, "左から右"),
 ];
-const SPREAD_MODES: [(SpreadMode, &str); 3] = [
+pub(super) const SPREAD_MODES: [(SpreadMode, &str); 3] = [
     (SpreadMode::Off, "オフ"),
     (SpreadMode::Auto, "自動 (横長のとき)"),
     (SpreadMode::On, "オン"),
 ];
-const FIT_MODES: [(FitMode, &str); 3] = [
+pub(super) const FIT_MODES: [(FitMode, &str); 3] = [
     (FitMode::Width, "ページ全体"),
     (FitMode::Height, "高さに合わせる"),
     (FitMode::Half, "横長ページを分割"),
@@ -181,6 +181,14 @@ pub(super) fn settings_button(groups: &[&adw::PreferencesGroup]) -> gtk::MenuBut
     for group in groups {
         content.append(*group);
     }
+    content.append(
+        &gtk::Button::builder()
+            .label("既定の設定…")
+            .action_name("app.preferences")
+            .halign(gtk::Align::End)
+            .css_classes(["flat"])
+            .build(),
+    );
     gtk::MenuButton::builder()
         .icon_name("emblem-system-symbolic")
         .tooltip_text("リーダー設定")
@@ -190,11 +198,11 @@ pub(super) fn settings_button(groups: &[&adw::PreferencesGroup]) -> gtk::MenuBut
 }
 
 /// A row that picks one of `choices` and reports the pick as an input.
-pub(super) fn choice_row<T: Copy + 'static>(
+pub(super) fn choice_row<C: Component, T: Copy + 'static>(
     title: &str,
     choices: &'static [(T, &'static str)],
-    sender: &ComponentSender<ReaderWindow>,
-    input: fn(T) -> ReaderInput,
+    sender: &ComponentSender<C>,
+    input: fn(T) -> C::Input,
 ) -> adw::ComboRow {
     let labels: Vec<&str> = choices.iter().map(|(_, label)| *label).collect();
     let row = adw::ComboRow::builder()
