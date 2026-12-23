@@ -863,10 +863,7 @@ fn frame(
     let title = adw::WindowTitle::new(name, "");
     let header = adw::HeaderBar::builder().title_widget(&title).build();
     header.pack_end(&crate::shortcuts::shortcuts_button());
-    // The bars are drawn over the page, so showing them does not resize it.
     let toolbar = adw::ToolbarView::builder()
-        .extend_content_to_top_edge(true)
-        .extend_content_to_bottom_edge(true)
         .top_bar_style(adw::ToolbarStyle::Raised)
         .bottom_bar_style(adw::ToolbarStyle::Raised)
         .build();
@@ -937,9 +934,6 @@ fn place_epub(
     sender: &ComponentSender<ReaderWindow>,
 ) -> EpubWidgets {
     let widgets = EpubWidgets::new(book_view, sender);
-    // Reflowed text is laid out between the bars, not under them.
-    toolbar.set_extend_content_to_top_edge(false);
-    toolbar.set_extend_content_to_bottom_edge(false);
     toolbar.set_content(Some(widgets.content()));
     toolbar.add_bottom_bar(widgets.bottom_bar());
     header.pack_end(widgets.settings_button());

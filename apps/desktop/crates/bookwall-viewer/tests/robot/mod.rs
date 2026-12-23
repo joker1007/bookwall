@@ -301,6 +301,19 @@ impl ReaderRobot {
         self.send(ReaderInput::ViewportResized(width, height))
     }
 
+    /// Lays out the bars and the page in a window of the given size, and
+    /// returns the height left to the page and that of the bars shown.
+    pub fn lay_out(&self, width: i32, height: i32) -> (i32, i32) {
+        let toolbar: adw::ToolbarView =
+            find_widget(self.window.upcast_ref()).expect("the reader has bars");
+        toolbar.measure(gtk::Orientation::Vertical, width);
+        toolbar.allocate(width, height, -1, None);
+        settle();
+        let viewport = self.session(ReaderSession::viewport);
+        let bars = toolbar.top_bar_height() + toolbar.bottom_bar_height();
+        (viewport.height as i32, bars)
+    }
+
     /// Sends the reader an input, as a pointer gesture or a widget would.
     pub fn send(&self, input: ReaderInput) -> &Self {
         self.app.with_readers(|readers| {
