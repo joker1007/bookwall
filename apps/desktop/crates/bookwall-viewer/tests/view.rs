@@ -140,6 +140,20 @@ fn clicks_turn_pages_by_side_and_the_center_toggles_the_menu() {
 }
 
 #[test]
+fn pages_fit_between_the_bars_and_fill_the_window_without_them() {
+    let books = comic(3);
+    AppRobot::run(move |app| {
+        app.launch(books.path(), &["comic"]);
+        let reader = app.reader(0);
+        let (page, bars) = reader.lay_out(800, 600);
+        assert!(bars > 0, "the bars are shown");
+        assert_eq!(page, 600 - bars);
+        reader.activate("toggle-menu").assert_menu_visible(false);
+        assert_eq!(reader.lay_out(800, 600), (600, 0));
+    });
+}
+
+#[test]
 fn fullscreen_hides_the_menu_until_asked() {
     let books = comic(3);
     AppRobot::run(move |app| {
