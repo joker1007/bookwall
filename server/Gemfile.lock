@@ -272,7 +272,7 @@ GEM
       racc (~> 1.4)
     openssl (4.1.0)
     ostruct (0.6.3)
-    pagy (43.8.15)
+    pagy (43.8.16)
       json
       uri
       yaml
@@ -647,7 +647,7 @@ CHECKSUMS
   nokogiri (1.19.8-x86_64-linux-musl) sha256=c46f10ec7a7d5d2a525623dbb71a3a0c4a6e3701e4e829bfa3aa8afa985a663a
   openssl (4.1.0) sha256=b5e2d34361ff57a5d8d66ca998da106c07810af57c95b840a470edd65bf2f207
   ostruct (0.6.3) sha256=95a2ed4a4bd1d190784e666b47b2d3f078e4a9efda2fccf18f84ddc6538ed912
-  pagy (43.8.15) sha256=b0634220d4a212ef0bb7abf081496cc063e1310b0147c10a49e3df5d736c56e4
+  pagy (43.8.16) sha256=71b60c360e0d11afade0818c33d9a11246b2188d88073862d0c67211374696c8
   parallel (2.3.0) sha256=f75a3e904101ce6a1ccb6b8dc800cbafd42166d83330192438dcf29395167a6f
   parser (3.3.14.0) sha256=62f8f76af7b919425ee2d811880e9dcb8011ab40bfd59970dfb583141697e58f
   pp (0.6.4) sha256=dfcb0fce700c41456265922884f9fe195d7fbb0674a3578e6c0f69588e82b570
