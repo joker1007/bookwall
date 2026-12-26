@@ -38,7 +38,7 @@ gem "rubyzip", ">= 3.9.0", require: "zip"
 # gepub 2.0.1 (latest release) pins rubyzip < 3.3 and main < 3.8. Drop the
 # override once gepub allows 3.9. It needs Bundler >= 4.1.
 override "rubyzip", version: ">= 3.9.0"
-gem "gepub", github: "skoji/gepub", ref: "f0647345b806d993c2e59a84b490fdcb21979dec"
+gem "gepub", github: "skoji/gepub", ref: "f0fc54d8914ecb55340a23c615c6f011d51ecf00"
 gem "hexapdf"
 
 # Streaming ZIP output for on-the-fly CBZ packaging of image_dir books
