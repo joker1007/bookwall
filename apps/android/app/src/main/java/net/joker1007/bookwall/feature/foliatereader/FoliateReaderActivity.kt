@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
@@ -40,12 +41,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.joker1007.bookwall.data.epub.EpubProgressRepository
+import net.joker1007.bookwall.data.epub.EpubRestorePositionResolver
 import net.joker1007.bookwall.data.opds.OpdsEntry
 import net.joker1007.bookwall.data.reader.BookOpenCoordinator
 import net.joker1007.bookwall.data.reader.NextInSeriesResolver
 import net.joker1007.bookwall.data.reader.ProgressSyncRepository
 import net.joker1007.bookwall.data.reader.ProgressSyncScheduler
-import net.joker1007.bookwall.data.reader.reconcileEpubCfi
 import net.joker1007.bookwall.data.server.OpdsServer
 import net.joker1007.bookwall.data.server.ServerRepository
 import net.joker1007.bookwall.feature.epubreader.EpubReaderViewModel
@@ -73,6 +74,8 @@ class FoliateReaderActivity : ComponentActivity() {
     private val viewModel: EpubReaderViewModel by viewModels()
 
     @Inject lateinit var epubProgressRepository: EpubProgressRepository
+
+    @Inject lateinit var restorePositionResolver: EpubRestorePositionResolver
 
     @Inject lateinit var progressSyncRepository: ProgressSyncRepository
 
@@ -116,19 +119,14 @@ class FoliateReaderActivity : ComponentActivity() {
         bookId = intent.getLongExtra(EXTRA_BOOK_ID, 0L)
         val seriesHref = intent.getStringExtra(EXTRA_SERIES_HREF)
 
-        // Resolve the restore position in parallel with the WebView loading: the
-        // furthest of the local save and the server's progress (pulled if the
-        // server supports sync). onReady() awaits this before opening. The next
-        // volume is resolved off the same server via the series feed.
+        // Resolve the restore position in parallel with the WebView loading;
+        // onReady() awaits it before opening. The next volume only gates the
+        // end-of-book roll-over, so its network fetch must not delay opening.
         lifecycleScope.launch {
             val srv = serverRepository.getServer(serverId)
             server = srv
-            if (srv != null) nextBook = nextInSeriesResolver.resolve(srv, seriesHref, bookId)
-            val local = epubProgressRepository.load(serverId, bookId)
-            val remote = srv?.let { progressSyncRepository.pullEpubProgress(it, bookId) }
-            initialCfi.complete(
-                reconcileEpubCfi(local?.cfi, local?.fraction, remote?.cfi, remote?.fraction),
-            )
+            if (srv != null) launch { nextBook = nextInSeriesResolver.resolve(srv, seriesHref, bookId) }
+            initialCfi.complete(restorePositionResolver.resolve(srv, serverId, bookId))
         }
 
         enableEdgeToEdge()
@@ -141,7 +139,8 @@ class FoliateReaderActivity : ComponentActivity() {
                     runJs("window.foliateGlue.setStyles('${foliateStylesJson(settings)}')")
                 }
 
-                Box(modifier = Modifier.fillMaxSize()) {
+                val readyTag = if (loadState == LoadState.Ready) Modifier.testTag(FoliateChromeTags.BOOK_READY) else Modifier
+                Box(modifier = Modifier.fillMaxSize().then(readyTag)) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { context -> createWebView(context) },
