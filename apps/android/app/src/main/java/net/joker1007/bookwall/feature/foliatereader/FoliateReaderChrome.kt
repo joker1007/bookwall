@@ -264,6 +264,7 @@ fun FoliateImmersiveEffect(menuVisible: Boolean) {
 }
 
 object FoliateChromeTags {
+    const val BOOK_READY = "foliate_book_ready"
     const val TOP_BAR = "foliate_top_bar"
     const val TOC_BUTTON = "foliate_toc_button"
     const val SETTINGS_BUTTON = "foliate_settings_button"

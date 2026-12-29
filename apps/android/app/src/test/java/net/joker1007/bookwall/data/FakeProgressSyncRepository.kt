@@ -1,5 +1,6 @@
 package net.joker1007.bookwall.data
 
+import kotlinx.coroutines.delay
 import net.joker1007.bookwall.data.reader.ProgressSyncRepository
 import net.joker1007.bookwall.data.reader.RemoteEpubProgress
 import net.joker1007.bookwall.data.server.OpdsServer
@@ -12,6 +13,7 @@ class FakeProgressSyncRepository : ProgressSyncRepository {
     val pushes = mutableListOf<Push>()
     val epubPushes = mutableListOf<EpubPush>()
     var remoteEpubProgress: RemoteEpubProgress? = null
+    var pullDelayMillis = 0L
 
     override suspend fun pushPageProgress(
         server: OpdsServer,
@@ -35,6 +37,8 @@ class FakeProgressSyncRepository : ProgressSyncRepository {
         return true
     }
 
-    override suspend fun pullEpubProgress(server: OpdsServer, bookId: Long): RemoteEpubProgress? =
-        if (server.supportsProgressSync) remoteEpubProgress else null
+    override suspend fun pullEpubProgress(server: OpdsServer, bookId: Long): RemoteEpubProgress? {
+        delay(pullDelayMillis)
+        return if (server.supportsProgressSync) remoteEpubProgress else null
+    }
 }

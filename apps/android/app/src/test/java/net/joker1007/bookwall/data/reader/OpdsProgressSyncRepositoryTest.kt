@@ -1,11 +1,14 @@
 package net.joker1007.bookwall.data.reader
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
 import net.joker1007.bookwall.data.server.OpdsServer
 import net.joker1007.bookwall.network.OkHttpClientFactory
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.json.JSONObject
+import kotlin.system.measureTimeMillis
 
 class OpdsProgressSyncRepositoryTest {
 
@@ -76,6 +80,25 @@ class OpdsProgressSyncRepositoryTest {
         assertEquals("epubcfi(/6/4!/2)", remote?.cfi)
         assertEquals(0.6f, remote?.fraction)
         assertEquals("/opds/books/42/progress", server.takeRequest().path)
+    }
+
+    @Test
+    fun `pull is aborted by the caller's timeout when the server does not answer`() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+
+        val elapsed = measureTimeMillis {
+            assertNull(withTimeoutOrNull(200) { repository.pullEpubProgress(syncServer(), bookId = 42) })
+        }
+
+        assertTrue("took $elapsed ms", elapsed < 3_000)
+    }
+
+    @Test
+    fun `pull returns null when the server is unreachable`() = runTest {
+        val target = syncServer()
+        server.shutdown()
+
+        assertNull(repository.pullEpubProgress(target, bookId = 42))
     }
 
     @Test
