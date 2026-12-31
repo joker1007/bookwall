@@ -7,7 +7,7 @@ RSpec.describe Opds::CbzBuilder do
   let(:dir_path) { Rails.root.join("spec/fixtures/files/sample_image_dir").to_s }
 
   def stream_to_buffer(dir)
-    io = StringIO.new
+    io = StringIO.new("".b)
     ZipKit::Streamer.open(io) { |zip| described_class.stream(dir, zip) }
     io.rewind
     io
