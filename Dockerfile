@@ -36,7 +36,7 @@ COPY client/ ./
 RUN pnpm build
 
 # -------- Stage 2: prepare Rails server --------
-FROM docker.io/library/ruby:4.0.10-slim AS server_base
+FROM docker.io/library/ruby:4.1.0-slim AS server_base
 WORKDIR /rails
 
 RUN apt-get update -qq && \
