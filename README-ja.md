@@ -27,7 +27,7 @@ ffmpeg -y -i client/test-results/tour-Bookwall-guided-tour-desktop-chromium/vide
 
 | ディレクトリ | 役割 | スタック |
 |---|---|---|
-| [`server/`](server/) | API + OPDS 配信、SQLite + Active Storage、書籍スキャナ、認証 | Rails 8.1 / Ruby 4.0 / Falcon / Thruster / SQLite (FTS5) / SolidQueue |
+| [`server/`](server/) | API + OPDS 配信、SQLite + Active Storage、書籍スキャナ、認証 | Rails 8.1 / Ruby 4.1 / Falcon / Thruster / SQLite (FTS5) / SolidQueue |
 | [`client/`](client/) | `/ui` 配下に乗る SPA。書籍一覧・詳細・検索・お気に入り・コレクション・設定画面・Web Reader | Vite + React 19 + TypeScript / Tailwind v4 / shadcn/ui / React Router / TanStack Query / Zustand / foliate-js / PDF.js |
 | [`apps/android/`](apps/android/) | OPDS リーダーアプリ。カタログ閲覧、ストリーミング + オフライン読書、進捗の双方向同期 | Kotlin / Jetpack Compose / Hilt / Room / WorkManager / Coil / foliate-js (WebView) |
 | [`apps/desktop/`](apps/desktop/) | Linux (Wayland) ビューア。OPDS カタログの閲覧とストリーミング、ローカルファイル、進捗同期 | Rust / GTK4 / libadwaita / relm4 / Poppler / foliate-js (WebKitGTK) |
@@ -83,7 +83,7 @@ ffmpeg -y -i client/test-results/tour-Bookwall-guided-tour-desktop-chromium/vide
 
 ### 1. システム要件
 
-- Ruby 4.0.3+
+- Ruby 4.1.0+
 - Node.js 22+ / pnpm (バージョンは `client/package.json` の `packageManager` で固定)
 - SQLite 3 (FTS5 が有効なビルド)
 
