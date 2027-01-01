@@ -25,7 +25,7 @@ ffmpeg -y -i client/test-results/tour-Bookwall-guided-tour-desktop-chromium/vide
 
 | Directory | Role | Stack |
 |---|---|---|
-| [`server/`](server/) | API + OPDS delivery, SQLite + Active Storage, book scanner, authentication | Rails 8.1 / Ruby 4.0 / Falcon / Thruster / SQLite (FTS5) / SolidQueue |
+| [`server/`](server/) | API + OPDS delivery, SQLite + Active Storage, book scanner, authentication | Rails 8.1 / Ruby 4.1 / Falcon / Thruster / SQLite (FTS5) / SolidQueue |
 | [`client/`](client/) | SPA mounted under `/ui`. Book list / detail / search / favorites / collections / settings / Web Reader | Vite + React 19 + TypeScript / Tailwind v4 / shadcn/ui / React Router / TanStack Query / Zustand / foliate-js / PDF.js |
 | [`apps/android/`](apps/android/) | OPDS reader app: catalog browsing, streaming + offline reading, two-way progress sync | Kotlin / Jetpack Compose / Hilt / Room / WorkManager / Coil / foliate-js (WebView) |
 | [`apps/desktop/`](apps/desktop/) | Linux (Wayland) viewer: OPDS catalog browsing and streaming, local files, progress sync | Rust / GTK4 / libadwaita / relm4 / Poppler / foliate-js (WebKitGTK) |
@@ -82,7 +82,7 @@ ffmpeg -y -i client/test-results/tour-Bookwall-guided-tour-desktop-chromium/vide
 
 ### 1. System requirements
 
-- Ruby 4.0.3+
+- Ruby 4.1.0+
 - Node.js 22+ / pnpm (version pinned by `packageManager` in `client/package.json`)
 - SQLite 3 (build with FTS5 enabled)
 
