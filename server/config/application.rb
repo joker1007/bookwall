@@ -50,8 +50,9 @@ module Bookwall
     # Override Cache-Control on text/html responses so the SPA shell
     # revalidates after every deploy while the hashed Vite bundles can
     # still ride the long-cache header set in
-    # config/environments/production.rb.
-    config.middleware.use Middleware::SpaCacheHeaders
+    # config/environments/production.rb. It must sit outside Static,
+    # which answers /ui/ itself without calling the rest of the stack.
+    config.middleware.insert_before ActionDispatch::Static, Middleware::SpaCacheHeaders
 
     # Active Storage URLs reference content-addressable blobs (blob key
     # + variation_digest), so every successful serve can be cached for
