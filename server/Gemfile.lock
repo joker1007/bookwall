@@ -423,7 +423,7 @@ GEM
     rubydex (0.4.4-arm64-darwin)
     rubydex (0.4.4-x86_64-darwin)
     rubydex (0.4.4-x86_64-linux)
-    rubyzip (3.10.2)
+    rubyzip (3.10.3)
     samovar (2.5.1)
       console (~> 1.0)
     securerandom (0.4.1)
@@ -703,7 +703,7 @@ CHECKSUMS
   rubydex (0.4.4-arm64-darwin) sha256=e593b7a2b820e3d91ba3d6b7371916efe7c742b75d44f6eaa39cd04546211c09
   rubydex (0.4.4-x86_64-darwin) sha256=596c0820bc12c475321550dbb3320d8fe7f08f2f068565884ba3a02ca39acb50
   rubydex (0.4.4-x86_64-linux) sha256=6c9144ac21ec4455850bc3b087f0bdce350af9358429675610c9d61fb8bfccfd
-  rubyzip (3.10.2) sha256=eb58572c96de851ed55f0b05eb2176b2102c1719eaab363e123f1634132b72b8
+  rubyzip (3.10.3) sha256=dfd1b1afaaef787e4e266d2e8b6f36b4b46c191aaac93fad3c56bc1ef02ba837
   samovar (2.5.1) sha256=8a9fc41eb8868084f0321eb41678c485cfbc7d282fb306c0be67c3284b1d2394
   securerandom (0.4.1) sha256=cc5193d414a4341b6e225f0cb4446aceca8e50d5e1888743fac16987638ea0b1
   shoulda-matchers (8.0.1) sha256=5dbb46e5765b9da225111b085e0819e8c8a121ff94bba430a153eb1ea2c60288

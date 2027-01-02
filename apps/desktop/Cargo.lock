@@ -312,9 +312,9 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cairo-rs"
-version = "0.22.11"
+version = "0.22.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62bf7f026ae17fe688938438ec1da2b69f69832f1428a17258f6ee9a7f6e1815"
+checksum = "b2320111b90f896479843facdecbbc78116bf6e22967284458b83f80a0448eb7"
 dependencies = [
  "bitflags",
  "cairo-sys-rs",
@@ -973,9 +973,9 @@ dependencies = [
 
 [[package]]
 name = "gio"
-version = "0.22.11"
+version = "0.22.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "536990682bab3b8bf68a78d298ccae69702a114290b096edf2bec6eb2e4013b3"
+checksum = "c205e4ed29be5365a8e418b75c847a2bdf719e5ba7a4271c9ad91ad31bc81978"
 dependencies = [
  "futures-channel",
  "futures-core",
